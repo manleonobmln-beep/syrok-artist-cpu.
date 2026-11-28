@@ -1,55 +1,48 @@
-
 # Syrok Artist CPU
 
-Бесплатный тестовый генератор изображений на CPU.
+Генератор изображений на CPU без платных API и ключей.
 
-## Технологии
-- Python 3.11
-- FastAPI
-- PyTorch
-- Diffusers
-- Stable Diffusion
+## Модель
+`IDKiro/sdxs-512-dreamshaper` (открытые веса, CreativeML OpenRAIL++): Stable Diffusion 1.x,
+дистиллированная до **одного шага**. Веса загружаются в bfloat16, ~1.1 ГБ RAM после загрузки.
+Генерация 512x512 занимает 1-3 с на 2 vCPU.
 
-## Запуск
-
-Установить зависимости:
-
-pip install -r requirements.txt
-
-Запустить сервер:
-
-uvicorn app:app --host 0.0.0.0 --port 8000
+## Требования к ресурсам
+- RAM: не меньше ~1.3 ГБ свободно для процесса (рекомендуется лимит сервиса 2 ГБ).
+  Если лимит cgroup ниже `ARTIST_MIN_MEMORY_MB` (1300), сервис не грузит модель, а отвечает
+  понятной ошибкой (`/artist/status` -> `model_state: insufficient_memory`, задача -> `failed`).
+- Диск: ~1.8 ГБ под веса (скачиваются при сборке образа).
+- Безопасный фильтр (safety checker) отключён: он добавил бы ~1.2 ГБ RAM.
 
 ## API
+- `GET /artist/status` - состояние модели, лимит памяти.
+- `POST /artist/generate-async` - `{prompt, width, height, seed, steps, format?}` -> `{job_id, status_url}`.
+  `width/height` кратны 8, 256..512. `format`: `png` (по умолчанию), `jpeg`, `webp`.
+  `steps` принимается для совместимости, но модель одношаговая: используется 1
+  (в ответе `steps_requested` / `steps_used`).
+- `GET /artist/jobs/{job_id}` - `status`: queued/running/completed/failed. При `completed`:
+  `image_data_url` (и `imageDataUrl`), `image_url`, `mime_type`, `width`, `height`, `seed`,
+  `validation`, `prompt_info`.
+- `GET /artist/images/{job_id}` - сам файл изображения.
+- `POST /artist/generate` - синхронный вариант.
+- `GET /artist/test-images` - генерирует 2 разные тестовые картинки подряд, возвращает ссылки и проверки;
+  `GET /artist/test-images/preview` - то же в виде HTML-страницы с превью.
 
-Проверка состояния:
+## Проверка результата
+Каждое изображение перед выдачей декодируется (Pillow), проверяются формат, размер,
+стандартное отклонение, динамический диапазон, число цветов и корреляция соседних пикселей
+(отсекает однотонные картинки и белый шум). Не прошло - задача `failed`, не `completed`.
 
-GET /artist/status
+## Prompt и лимит CLIP 77 токенов
+Если промпт длиннее 75 токенов, он сжимается осознанно: убираются дубли и служебные
+инструкции ("keyframe 8 of 8", "keep the same ... throughout the sequence"), затем фильтрующие
+слова, затем целые фразы с конца. Что убрано - в `prompt_info.dropped`.
 
-Генерация изображения:
+## Запуск
+    pip install -r requirements.txt
+    uvicorn app:app --host 0.0.0.0 --port 8000
 
-POST /artist/generate
+Тесты: `pip install pytest && pytest tests`.
 
-Пример JSON:
-
-{
-  "prompt": "A beautiful anime landscape",
-  "width": 512,
-  "height": 512,
-  "seed": 1234
-}
-
-Для защиты API можно задать переменную ARTIST_MODEL_TOKEN.
-
-Заголовок авторизации:
-
-Authorization: Bearer YOUR_TOKEN
-
-## Важно
-
-- Сервер использует CPU, GPU не требуется.
-- Генерация может занимать много времени.
-- Модель загружается при первом запросе.
-- Не публикуйте секретный API-токен.
-- Это тестовый проект, перед публичным использованием нужно проверить работоспособность и лицензию модели.
-- 
+Переменные: `ARTIST_MODEL_TOKEN` (необязательный Bearer-токен), `ARTIST_CPU_THREADS` (2),
+`ARTIST_MAX_SIDE` (512), `ARTIST_MIN_MEMORY_MB` (1300), `ARTIST_PRELOAD` (1), `MODEL_ID`, `MODEL_REVISION`.
