@@ -178,7 +178,7 @@ def generate_image(body: GenerateRequest) -> dict:
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(f"Image generation exceeded {GENERATION_TIMEOUT_SECONDS} seconds.") from exc
         if completed.returncode != 0:
-            detail = (completed.stdout or "")[-1200:]
+            detail = (completed.stdout or "")[-6000:]
             raise RuntimeError(f"OnnxStream exited with code {completed.returncode}: {detail}")
         if not os.path.isfile(output_path):
             detail = (completed.stdout or "")[-1200:]
@@ -340,7 +340,7 @@ def generate(body: GenerateRequest, authorization: Optional[str] = Header(defaul
     except ImageValidationError as exc:
         raise HTTPException(status_code=502, detail=f"Generated image failed validation: {exc}")
     except RuntimeError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)[:400])
+        raise HTTPException(status_code=503, detail=str(exc)[:6000])
     except Exception as exc:
         logger.exception("Synchronous generation failed")
         raise HTTPException(status_code=500, detail=f"Generation failed: {str(exc)[:300]}")
