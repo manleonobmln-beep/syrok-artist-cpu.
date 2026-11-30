@@ -29,8 +29,8 @@ jobs:
       - name: Build CPU image and download model weights
         run: docker build --progress=plain -t syrok-artist-onnxstream:test .
 
-      - name: Start API
-        run: docker run -d --name syrok-artist-test -p 8080:8080 syrok-artist-onnxstream:test
+      - name: Start API with a strict 1 GB memory cap
+        run: docker run -d --name syrok-artist-test --memory=1g --memory-swap=1g --cpus=2 -p 8080:8080 syrok-artist-onnxstream:test
 
       - name: Wait for API
         run: |
