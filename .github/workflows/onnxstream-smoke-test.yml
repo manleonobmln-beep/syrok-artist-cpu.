@@ -1,0 +1,86 @@
+name: OnnxStream test build
+
+on:
+  push:
+    branches:
+      - test/onnxstream-1gb
+    paths:
+      - "app.py"
+      - "Dockerfile"
+      - "requirements.txt"
+      - "image_checks.py"
+      - ".github/workflows/onnxstream-smoke-test.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout test branch
+        uses: actions/checkout@v4
+
+      - name: Build CPU image and download model weights
+        run: docker build --progress=plain -t syrok-artist-onnxstream:test .
+
+      - name: Start API
+        run: docker run -d --name syrok-artist-test -p 8080:8080 syrok-artist-onnxstream:test
+
+      - name: Wait for API
+        run: |
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent http://127.0.0.1:8080/artist/status; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs syrok-artist-test
+          exit 1
+
+      - name: Generate a smoke-test image
+        run: |
+          python - <<'PY'
+          import json
+          import time
+          import urllib.request
+
+          payload = json.dumps({
+              "prompt": "a small red fox sitting in a snowy forest, soft morning light, detailed digital illustration",
+              "width": 512,
+              "height": 512,
+              "steps": 3,
+              "seed": 20261130,
+              "format": "png"
+          }).encode()
+          request = urllib.request.Request(
+              "http://127.0.0.1:8080/artist/generate",
+              data=payload,
+              headers={"Content-Type": "application/json"},
+              method="POST",
+          )
+          started = time.time()
+          with urllib.request.urlopen(request, timeout=10800) as response:
+              result = json.load(response)
+          image_url = result.get("imageDataUrl") or result.get("image_data_url")
+          if not image_url or not image_url.startswith("data:image/png;base64,"):
+              raise SystemExit("API did not return a PNG data URL")
+          import base64
+          with open("smoke-test.png", "wb") as output:
+              output.write(base64.b64decode(image_url.split(",", 1)[1]))
+          print("Generated image in", round(time.time() - started, 1), "seconds")
+          print("Validation:", result.get("validation"))
+          PY
+
+      - name: Save generated image as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: syrok-artist-onnxstream-smoke-test
+          path: smoke-test.png
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Show API logs
+        if: always()
+        run: docker logs syrok-artist-test || true
