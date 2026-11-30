@@ -50,7 +50,7 @@ jobs:
               "prompt": "a small red fox sitting in a snowy forest, soft morning light, detailed digital illustration",
               "width": 512,
               "height": 512,
-              "steps": 3,
+              "steps": 10,
               "seed": 20261130,
               "format": "png"
           }).encode()
