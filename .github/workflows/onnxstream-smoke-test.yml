@@ -111,7 +111,7 @@ jobs:
           with open("smoke-test.png", "wb") as output:
               output.write(base64.b64decode(image_url.split(",", 1)[1]))
           print("1 GB generation completed in", round(time.time() - started, 1), "seconds")
-          print("Validation:", result.get("validation))
+          print("Validation:", result.get("validation"))
           PY
 
       - name: Save generated image as workflow artifact
