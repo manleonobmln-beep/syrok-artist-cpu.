@@ -3,59 +3,44 @@ import html
 import io
 import logging
 import os
+import subprocess
+import tempfile
 import threading
 import time
 import uuid
 from datetime import datetime, timezone
 from typing import Literal, Optional
 
-import torch
-from diffusers import StableDiffusionPipeline
+from PIL import Image
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field, field_validator
 
 from image_checks import ImageValidationError, images_differ, validate_image
-from prompt_utils import CLIP_USABLE_TOKENS, compress_prompt
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
 logger = logging.getLogger("syrok_artist")
 
 app = FastAPI(title="Syrok Artist CPU", version="2.0.0")
 
-# SDXS-512-DreamShaper: a Stable Diffusion 1.x model distilled to ONE denoising
-# step (open weights, CreativeML OpenRAIL++ licence, no API key). Weights are
-# loaded as bfloat16, which is what makes it fit in roughly 1.1 GB of RAM.
-MODEL_ID = os.getenv("MODEL_ID", "IDKiro/sdxs-512-dreamshaper")
-MODEL_REVISION = os.getenv("MODEL_REVISION", "76f720262bb051da75666b22c902a78c8e16c763") or None
+# OnnxStream + Stable Diffusion 1.5: weights are streamed from disk to keep RAM use low.
+MODEL_ID = "vitoplantamura/stable-diffusion-1.5-onnxstream"
+MODEL_PATH = os.getenv("ARTIST_MODEL_PATH", "/app/models")
+ONNXSTREAM_BIN = os.getenv("ARTIST_ENGINE_BIN", "/usr/local/bin/sd")
+RANGE_DATA = os.path.join(MODEL_PATH, "vae_decoder_qu8", "range_data.txt")
 API_TOKEN = os.getenv("ARTIST_MODEL_TOKEN", "")
 MAX_IMAGE_SIDE = int(os.getenv("ARTIST_MAX_SIDE", "512"))
 MIN_IMAGE_SIDE = 256
 CPU_THREADS = max(1, int(os.getenv("ARTIST_CPU_THREADS", "2")))
-# Measured: ~1.06 GB resident after load + generation at 512x512 (bf16).
-MIN_MEMORY_MB = int(os.getenv("ARTIST_MIN_MEMORY_MB", "1300"))
-PRELOAD = os.getenv("ARTIST_PRELOAD", "0") == "1"
+GENERATION_TIMEOUT_SECONDS = max(60, int(os.getenv("ARTIST_GENERATION_TIMEOUT_SECONDS", "7200")))
 MAX_STORED_JOBS = 20
 JPEG_QUALITY = 92
 WEBP_QUALITY = 90
 
-torch.set_num_threads(CPU_THREADS)
-try:
-    torch.set_num_interop_threads(1)
-except RuntimeError:
-    pass
-
-pipe = None
-pipeline_lock = threading.Lock()
-load_state = {"state": "not_loaded", "error": None, "seconds": None}
 generation_lock = threading.Lock()
 jobs = {}
 jobs_lock = threading.Lock()
 test_batch = {"ids": []}
-
-# The model is distilled for a single step; more steps with this scheduler
-# measurably degrade the picture (checked: 2 and 4 steps give blurry mush).
-MODEL_STEPS = 1
 
 TEST_PROMPTS = [
     {
@@ -76,8 +61,8 @@ class GenerateRequest(BaseModel):
     width: int = Field(default=512, ge=MIN_IMAGE_SIDE, le=MAX_IMAGE_SIDE)
     height: int = Field(default=512, ge=MIN_IMAGE_SIDE, le=MAX_IMAGE_SIDE)
     seed: Optional[int] = Field(default=None, ge=0, le=2**32 - 1)
-    # Accepted for compatibility. The model is a 1-step model, see MODEL_STEPS.
-    steps: int = Field(default=1, ge=1, le=8)
+    # SD 1.5 uses several steps; 10 is the default quality/speed balance.
+    steps: int = Field(default=10, ge=1, le=20)
     # Optional extension: output container. PNG stays the default.
     format: Literal["png", "jpeg", "webp"] = "png"
 
@@ -99,76 +84,31 @@ def check_auth(authorization: Optional[str]):
 
 
 def memory_limit_mb() -> Optional[int]:
-    """Container memory limit from cgroups (v2, then v1); None when unlimited/unknown."""
+    """Container memory limit from cgroups (v2, then v1); None when unknown."""
     for path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
         try:
-            raw = open(path).read().strip()
+            with open(path) as handle:
+                raw = handle.read().strip()
         except OSError:
             continue
         if raw.isdigit() and int(raw) < 1 << 50:
             return int(raw) // (1024 * 1024)
-    # Railway metrics show this test service is capped at 1 GiB. Some
-    # container runtimes expose an unreadable/unlimited cgroup value, so use
-    # the explicitly configured fallback rather than attempting an OOM load.
-    fallback = os.getenv("ARTIST_MEMORY_LIMIT_MB", "1024")
     try:
-        value = int(fallback)
+        value = int(os.getenv("ARTIST_MEMORY_LIMIT_MB", "1024"))
         return value if value > 0 else None
     except ValueError:
         return None
 
 
-def memory_problem() -> Optional[str]:
-    limit = memory_limit_mb()
-    if limit is not None and limit < MIN_MEMORY_MB:
-        return (
-            f"Not enough memory for real image generation: container limit is {limit} MB, "
-            f"model {MODEL_ID} needs about {MIN_MEMORY_MB} MB (bf16 weights ~0.9 GB plus activations). "
-            f"Raise the service memory limit to at least 2 GB, or set MODEL_ID to a smaller model."
-        )
-    return None
-
-
-def load_pipeline():
-    global pipe
-    if pipe is not None:
-        return pipe
-
-    with pipeline_lock:
-        if pipe is not None:
-            return pipe
-
-        problem = memory_problem()
-        if problem:
-            load_state.update(state="insufficient_memory", error=problem)
-            raise RuntimeError(problem)
-
-        load_state.update(state="loading", error=None)
-        started = time.time()
-        try:
-            logger.info("Loading model %s on CPU (bfloat16)", MODEL_ID)
-            loaded = StableDiffusionPipeline.from_pretrained(
-                MODEL_ID,
-                revision=MODEL_REVISION,
-                torch_dtype=torch.bfloat16,
-                safety_checker=None,
-                requires_safety_checker=False,
-                low_cpu_mem_usage=True,
-            )
-            loaded = loaded.to("cpu")
-            loaded.set_progress_bar_config(disable=True)
-        except Exception as exc:
-            load_state.update(state="failed", error=f"Model load failed: {str(exc)[:300]}")
-            raise
-        pipe = loaded
-        load_state.update(state="loaded", error=None, seconds=round(time.time() - started, 1))
-        logger.info("Model loaded in %.1fs", load_state["seconds"])
-        return pipe
-
-
-def count_tokens_fn(model):
-    tok = model.tokenizer
-    return lambda text: len(tok(text, add_special_tokens=False).input_ids)
+def engine_ready() -> bool:
+    required = (
+        os.path.join(MODEL_PATH, "text_encoder_fp32", "model.txt"),
+        os.path.join(MODEL_PATH, "tokenizer", "vocab.json"),
+        os.path.join(MODEL_PATH, "unet_fp16", "model.txt"),
+        os.path.join(MODEL_PATH, "vae_decoder_qu8", "model.txt"),
+        RANGE_DATA,
+    )
+    return os.path.isfile(ONNXSTREAM_BIN) and all(os.path.isfile(path) for path in required)
 
 
 def encode_image(image, fmt: str) -> bytes:
@@ -183,31 +123,61 @@ def encode_image(image, fmt: str) -> bytes:
 
 
 def generate_image(body: GenerateRequest) -> dict:
-    """Run the model and validate the output. No locking: callers hold generation_lock."""
-    model = load_pipeline()
+    """Run OnnxStream and validate its PNG output. Caller holds generation_lock."""
+    if not engine_ready():
+        raise RuntimeError("OnnxStream engine or model files are missing from the test image.")
+
     started = time.time()
-
-    prompt_info = compress_prompt(body.prompt, count_tokens_fn(model), CLIP_USABLE_TOKENS)
     seed = body.seed if body.seed is not None else int.from_bytes(os.urandom(4), "big")
-    generator = torch.Generator(device="cpu").manual_seed(seed)
+    with tempfile.TemporaryDirectory(prefix="syrok-artist-") as temp_dir:
+        output_path = os.path.join(temp_dir, "generated.png")
+        command = [
+            ONNXSTREAM_BIN,
+            "--models-path", MODEL_PATH,
+            "--output", output_path,
+            "--prompt", body.prompt,
+            "--neg-prompt", "ugly, blurry, low quality, distorted",
+            "--steps", str(body.steps),
+            "--seed", str(seed),
+            "--rpi", "force",
+            "--threads", str(CPU_THREADS),
+        ]
+        # The quantized VAE needs activation ranges. Its first run calibrates
+        # them and writes range_data.txt; later requests reuse that file.
+        try:
+            if os.path.getsize(RANGE_DATA) <= 1:
+                command.append("--decoder-calibrate")
+        except OSError:
+            raise RuntimeError("Quantized VAE calibration file is missing.")
 
-    logger.info(
-        "Generation started: %sx%s, format=%s, seed=%s, prompt_tokens=%s->%s",
-        body.width, body.height, body.format, seed,
-        prompt_info["original_tokens"], prompt_info["final_tokens"],
-    )
-    result = model(
-        prompt=prompt_info["prompt"],
-        width=body.width,
-        height=body.height,
-        num_inference_steps=MODEL_STEPS,
-        guidance_scale=0.0,
-        generator=generator,
-    )
-    data = encode_image(result.images[0], body.format)
+        logger.info("OnnxStream generation started: %sx%s, steps=%s, seed=%s", body.width, body.height, body.steps, seed)
+        try:
+            completed = subprocess.run(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=GENERATION_TIMEOUT_SECONDS,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"Image generation exceeded {GENERATION_TIMEOUT_SECONDS} seconds.") from exc
+        if completed.returncode != 0:
+            detail = (completed.stdout or "")[-1200:]
+            raise RuntimeError(f"OnnxStream exited with code {completed.returncode}: {detail}")
+        if not os.path.isfile(output_path):
+            detail = (completed.stdout or "")[-1200:]
+            raise RuntimeError(f"OnnxStream did not create an image: {detail}")
+
+        with Image.open(output_path) as source:
+            image = source.convert("RGB")
+            if image.size != (body.width, body.height):
+                image = image.resize((body.width, body.height), Image.Resampling.LANCZOS)
+            data = encode_image(image, body.format)
+
     validation = validate_image(data, body.format, (body.width, body.height))
     seconds = round(time.time() - started, 2)
-    logger.info("Generation completed and validated in %.2fs", seconds)
+    logger.info("OnnxStream image completed and validated in %.2fs", seconds)
     return {
         "data": data,
         "mime_type": validation["mime_type"],
@@ -215,9 +185,9 @@ def generate_image(body: GenerateRequest) -> dict:
         "height": body.height,
         "seed": seed,
         "steps_requested": body.steps,
-        "steps_used": MODEL_STEPS,
-        "prompt_used": prompt_info["prompt"],
-        "prompt_info": {k: prompt_info[k] for k in ("original_tokens", "final_tokens", "changed", "dropped", "truncated")},
+        "steps_used": body.steps,
+        "prompt_used": body.prompt,
+        "prompt_info": {"original_tokens": None, "final_tokens": None, "changed": False, "dropped": [], "truncated": False},
         "validation": validation,
         "seconds": seconds,
     }
@@ -303,44 +273,29 @@ def job_view(job_id: str, job: dict, base: str = "") -> dict:
     return view
 
 
-@app.on_event("startup")
-def preload_model():
-    if not PRELOAD:
-        return
-
-    def _load():
-        try:
-            load_pipeline()
-        except Exception as exc:
-            logger.error("Model preload failed: %s", exc)
-
-    threading.Thread(target=_load, name="preload", daemon=True).start()
-
-
 @app.get("/artist/status")
 def status():
-    limit = memory_limit_mb()
+    ready = engine_ready()
     return {
         "status": "online",
         "model": MODEL_ID,
         "device": "cpu",
-        "dtype": "bfloat16",
-        "model_state": load_state["state"],
-        "model_error": load_state["error"],
-        "model_loaded": pipe is not None,
-        "model_load_seconds": load_state["seconds"],
+        "dtype": "FP16 streamed weights + UINT8 quantized VAE",
+        "model_state": "ready_on_disk" if ready else "missing_engine_or_model_files",
+        "model_error": None if ready else "OnnxStream executable or required model files are missing",
+        "model_loaded": False,
+        "model_load_seconds": None,
         "generation_running": generation_lock.locked(),
         "cpu_threads": CPU_THREADS,
         "cpu_count": os.cpu_count(),
-        "memory_limit_mb": limit,
-        "memory_required_mb": MIN_MEMORY_MB,
-        "memory_ok": limit is None or limit >= MIN_MEMORY_MB,
+        "memory_limit_mb": memory_limit_mb(),
+        "memory_required_mb": None,
+        "memory_ok": None,
         "max_side": MAX_IMAGE_SIDE,
-        "model_steps": MODEL_STEPS,
-        "clip_token_budget": CLIP_USABLE_TOKENS,
-        "mode": "real_generation" if pipe is not None else "api_only",
-        "generation_ready": pipe is not None,
-        "generation_blocked_reason": memory_problem() if pipe is None else None,
+        "model_steps": 10,
+        "mode": "real_generation" if ready else "api_only",
+        "generation_ready": ready,
+        "generation_blocked_reason": None if ready else "OnnxStream executable or required model files are missing",
         "safety_checker": False,
     }
 
