@@ -338,7 +338,9 @@ def status():
         "max_side": MAX_IMAGE_SIDE,
         "model_steps": MODEL_STEPS,
         "clip_token_budget": CLIP_USABLE_TOKENS,
-        "mode": "real_generation",
+        "mode": "real_generation" if pipe is not None else "api_only",
+        "generation_ready": pipe is not None,
+        "generation_blocked_reason": memory_problem() if pipe is None else None,
         "safety_checker": False,
     }
 
