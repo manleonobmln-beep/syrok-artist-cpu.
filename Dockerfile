@@ -28,7 +28,7 @@ RUN git clone --depth=1 https://github.com/vitoplantamura/OnnxStream.git /tmp/On
 # The quantized VAE range file is initialized empty and calibrated on first use.
 RUN python -c "from huggingface_hub import snapshot_download; snapshot_download('vitoplantamura/stable-diffusion-1.5-onnxstream', local_dir='/app/models', allow_patterns=['text_encoder_fp32/**','tokenizer/**','unet_fp16/**','vae_decoder_qu8/**'])" \
     && mkdir -p /app/models/vae_decoder_qu8 \
-    && printf '\\n' > /app/models/vae_decoder_qu8/range_data.txt
+    && printf '\n' > /app/models/vae_decoder_qu8/range_data.txt
 
 COPY app.py image_checks.py ./
 CMD ["sh", "-c", "uvicorn app:app --host 0.0.0.0 --port ${PORT:-8080}"]
