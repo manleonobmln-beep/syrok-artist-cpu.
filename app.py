@@ -139,7 +139,7 @@ def generate_image(body: GenerateRequest) -> dict:
             "--neg-prompt", "ugly, blurry, low quality, distorted",
             "--steps", str(body.steps),
             "--seed", str(seed),
-            "--rpi", "force",
+            "--rpi-lowmem",
             "--threads", str(CPU_THREADS),
         ]
         # The quantized VAE needs activation ranges. Its first run calibrates
