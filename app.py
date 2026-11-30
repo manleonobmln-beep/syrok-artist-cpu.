@@ -34,7 +34,7 @@ MIN_IMAGE_SIDE = 256
 CPU_THREADS = max(1, int(os.getenv("ARTIST_CPU_THREADS", "2")))
 # Measured: ~1.06 GB resident after load + generation at 512x512 (bf16).
 MIN_MEMORY_MB = int(os.getenv("ARTIST_MIN_MEMORY_MB", "1300"))
-PRELOAD = os.getenv("ARTIST_PRELOAD", "1") == "1"
+PRELOAD = os.getenv("ARTIST_PRELOAD", "0") == "1"
 MAX_STORED_JOBS = 20
 JPEG_QUALITY = 92
 WEBP_QUALITY = 90
@@ -107,7 +107,15 @@ def memory_limit_mb() -> Optional[int]:
             continue
         if raw.isdigit() and int(raw) < 1 << 50:
             return int(raw) // (1024 * 1024)
-    return None
+    # Railway metrics show this test service is capped at 1 GiB. Some
+    # container runtimes expose an unreadable/unlimited cgroup value, so use
+    # the explicitly configured fallback rather than attempting an OOM load.
+    fallback = os.getenv("ARTIST_MEMORY_LIMIT_MB", "1024")
+    try:
+        value = int(fallback)
+        return value if value > 0 else None
+    except ValueError:
+        return None
 
 
 def memory_problem() -> Optional[str]:
