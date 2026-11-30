@@ -100,15 +100,30 @@ def memory_limit_mb() -> Optional[int]:
         return None
 
 
-def engine_ready() -> bool:
-    required = (
+def engine_diagnostics() -> dict:
+    # OnnxStream tokenizer layouts vary by model revision; do not assume
+    # a specific vocab filename. The model's own model.txt files are canonical.
+    required_files = (
         os.path.join(MODEL_PATH, "text_encoder_fp32", "model.txt"),
-        os.path.join(MODEL_PATH, "tokenizer", "vocab.json"),
         os.path.join(MODEL_PATH, "unet_fp16", "model.txt"),
         os.path.join(MODEL_PATH, "vae_decoder_qu8", "model.txt"),
         RANGE_DATA,
     )
-    return os.path.isfile(ONNXSTREAM_BIN) and all(os.path.isfile(path) for path in required)
+    missing = [path for path in required_files if not os.path.isfile(path)]
+    tokenizer_dir = os.path.join(MODEL_PATH, "tokenizer")
+    tokenizer_ok = os.path.isdir(tokenizer_dir) and any(
+        os.path.isfile(os.path.join(tokenizer_dir, name))
+        for name in os.listdir(tokenizer_dir)
+    ) if os.path.isdir(tokenizer_dir) else False
+    if not tokenizer_ok:
+        missing.append(tokenizer_dir + "/* (tokenizer files)")
+    if not os.path.isfile(ONNXSTREAM_BIN) or not os.access(ONNXSTREAM_BIN, os.X_OK):
+        missing.append(ONNXSTREAM_BIN + " (executable)")
+    return {"ready": not missing, "missing": missing}
+
+
+def engine_ready() -> bool:
+    return engine_diagnostics()["ready"]
 
 
 def encode_image(image, fmt: str) -> bytes:
@@ -275,7 +290,8 @@ def job_view(job_id: str, job: dict, base: str = "") -> dict:
 
 @app.get("/artist/status")
 def status():
-    ready = engine_ready()
+    diagnostics = engine_diagnostics()
+    ready = diagnostics["ready"]
     return {
         "status": "online",
         "model": MODEL_ID,
@@ -295,7 +311,8 @@ def status():
         "model_steps": 10,
         "mode": "real_generation" if ready else "api_only",
         "generation_ready": ready,
-        "generation_blocked_reason": None if ready else "OnnxStream executable or required model files are missing",
+        "generation_blocked_reason": None if ready else "Required OnnxStream files are missing",
+        "missing_files": diagnostics["missing"],
         "safety_checker": False,
     }
 
