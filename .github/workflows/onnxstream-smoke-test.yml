@@ -14,7 +14,6 @@ on:
 permissions:
   contents: read
 
-# Keep one model download at a time for this branch.
 concurrency:
   group: syrok-artist-onnxstream-${{ github.ref }}
   cancel-in-progress: true
@@ -47,8 +46,10 @@ jobs:
       - name: Generate a smoke-test image
         run: |
           python - <<'PY'
+          import base64
           import json
           import time
+          import urllib.error
           import urllib.request
 
           payload = json.dumps({
@@ -66,12 +67,17 @@ jobs:
               method="POST",
           )
           started = time.time()
-          with urllib.request.urlopen(request, timeout=10800) as response:
-              result = json.load(response)
+          try:
+              with urllib.request.urlopen(request, timeout=10800) as response:
+                  result = json.load(response)
+          except urllib.error.HTTPError as error:
+              detail = error.read().decode("utf-8", errors="replace")
+              print("Generation HTTP status:", error.code)
+              print("Generation error response:", detail)
+              raise SystemExit(1)
           image_url = result.get("imageDataUrl") or result.get("image_data_url")
           if not image_url or not image_url.startswith("data:image/png;base64,"):
-              raise SystemExit("API did not return a PNG data URL")
-          import base64
+              raise SystemExit("API did not return a PNG data URL: " + json.dumps(result)[:2000])
           with open("smoke-test.png", "wb") as output:
               output.write(base64.b64decode(image_url.split(",", 1)[1]))
           print("Generated image in", round(time.time() - started, 1), "seconds")
