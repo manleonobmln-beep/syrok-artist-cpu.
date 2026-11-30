@@ -1,7 +1,6 @@
 fastapi==0.115.8
 uvicorn[standard]==0.34.0
 huggingface-hub==0.34.4
-hf_xet==1.1.5
 pillow==11.1.0
 pydantic==2.10.6
 numpy<2

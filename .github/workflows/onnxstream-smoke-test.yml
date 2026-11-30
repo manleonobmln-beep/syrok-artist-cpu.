@@ -14,6 +14,11 @@ on:
 permissions:
   contents: read
 
+# Keep one model download at a time for this branch.
+concurrency:
+  group: syrok-artist-onnxstream-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-and-generate:
     runs-on: ubuntu-latest

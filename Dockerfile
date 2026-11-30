@@ -3,6 +3,8 @@ FROM python:3.11-slim
 ENV PYTHONUNBUFFERED=1
 ENV PIP_NO_CACHE_DIR=1
 ENV HF_HOME=/app/hf_cache
+ENV HF_HUB_DISABLE_XET=1
+ENV HF_HUB_DOWNLOAD_TIMEOUT=120
 ENV ARTIST_MODEL_PATH=/app/models
 ENV ARTIST_ENGINE_BIN=/usr/local/bin/sd
 ENV ARTIST_CPU_THREADS=2
@@ -24,11 +26,11 @@ RUN git clone --depth=1 https://github.com/vitoplantamura/OnnxStream.git /tmp/On
     && install -m 0755 /tmp/OnnxStream/build/sd /usr/local/bin/sd \
     && rm -rf /tmp/OnnxStream
 
-# Download only the SD 1.5 components used by the low-memory CPU path.
-# The quantized VAE range file is initialized empty and calibrated on first use.
-RUN python -c "from huggingface_hub import snapshot_download; snapshot_download('vitoplantamura/stable-diffusion-1.5-onnxstream', local_dir='/app/models', allow_patterns=['text_encoder_fp32/**','tokenizer/**','unet_fp16/**','vae_decoder_qu8/**'])" \
+# Disable Xet downloads: this model's public Xet token endpoint rate-limited the
+# shared CI IP. Limit parallel transfers to reduce pressure on the public Hub.
+RUN python -c "from huggingface_hub import snapshot_download; snapshot_download('vitoplantamura/stable-diffusion-1.5-onnxstream', local_dir='/app/models', allow_patterns=['text_encoder_fp32/**','tokenizer/**','unet_fp16/**','vae_decoder_qu8/**'], max_workers=2)" \
     && mkdir -p /app/models/vae_decoder_qu8 \
-    && printf '\n' > /app/models/vae_decoder_qu8/range_data.txt
+    && printf '\\n' > /app/models/vae_decoder_qu8/range_data.txt
 
 COPY app.py image_checks.py ./
 CMD ["sh", "-c", "uvicorn app:app --host 0.0.0.0 --port ${PORT:-8080}"]
