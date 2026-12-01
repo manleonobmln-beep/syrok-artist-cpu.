@@ -2,6 +2,7 @@
 import os
 import sqlite3
 import uuid
+from contextlib import closing
 from datetime import datetime, timezone
 
 DB_PATH = os.getenv("ARTIST_CHARACTER_DB", "/app/data/characters.sqlite3")
@@ -26,7 +27,7 @@ def _connect():
 
 
 def list_characters():
-    with _connect() as conn:
+    with closing(_connect()) as conn:
         return [dict(row) for row in conn.execute(
             "SELECT id, name, description, created_at, updated_at FROM characters ORDER BY created_at DESC"
         )]
