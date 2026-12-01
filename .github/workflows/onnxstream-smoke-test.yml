@@ -1,9 +1,9 @@
-name: OnnxStream test build
+name: OnnxStream 512 MB test
 
 on:
   push:
     branches:
-      - test/onnxstream-1gb
+      - test/onnxstream-512mb
     paths:
       - "app.py"
       - "Dockerfile"
@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: syrok-artist-onnxstream-${{ github.ref }}
+  group: syrok-artist-onnxstream-512mb-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -23,105 +23,110 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
-      - name: Checkout test branch
+      - name: Checkout isolated 512 MB test branch
         uses: actions/checkout@v4
 
       - name: Build CPU image and download model weights
-        run: docker build --progress=plain -t syrok-artist-onnxstream:test .
+        run: docker build --progress=plain -t syrok-artist-onnxstream:512mb .
 
-      # Calibration needs a larger temporary memory budget. It runs only once
-      # during this test job; the resulting small range file is reused below.
+      # Calibrate the quantized VAE once before applying the strict memory cap.
       - name: Start one-time VAE calibration
-        run: docker run -d --name syrok-artist-calibration -p 8080:8080 syrok-artist-onnxstream:test
+        run: docker run -d --name syrok-artist-calibration -p 8080:8080 syrok-artist-onnxstream:512mb
 
       - name: Wait for calibration API
         run: |
           for attempt in $(seq 1 60); do
-            if curl --fail --silent http://127.0.0.1:8080/artist/status; then
-              exit 0
-            fi
+            if curl --fail --silent http://127.0.0.1:8080/artist/status; then exit 0; fi
             sleep 2
           done
           docker logs syrok-artist-calibration
           exit 1
 
-      - name: Calibrate quantized VAE and save calibration ranges
+      - name: Calibrate quantized VAE and save ranges
         run: |
           python - <<'PY'
           import json, time, urllib.request
           payload = json.dumps({
               "prompt": "a small red fox sitting in a snowy forest, soft morning light, detailed digital illustration",
-              "width": 512, "height": 512, "steps": 10, "seed": 20261130, "format": "png"
+              "width": 512, "height": 512, "steps": 10, "seed": 20261201, "format": "png"
           }).encode()
-          request = urllib.request.Request(
-              "http://127.0.0.1:8080/artist/generate",
-              data=payload, headers={"Content-Type": "application/json"}, method="POST"
-          )
+          request = urllib.request.Request("http://127.0.0.1:8080/artist/generate", data=payload,
+              headers={"Content-Type": "application/json"}, method="POST")
           started = time.time()
           with urllib.request.urlopen(request, timeout=10800) as response:
               result = json.load(response)
-          print("Calibration generation completed in", round(time.time() - started, 1), "seconds")
+          print("Calibration generation seconds:", round(time.time() - started, 1))
           print("Validation:", result.get("validation"))
           PY
           docker cp syrok-artist-calibration:/app/models/vae_decoder_qu8/range_data.txt ./range_data.txt
           test -s range_data.txt
           echo "Calibration data bytes: $(wc -c < range_data.txt)"
 
-      - name: Replace calibration container with strict 1 GB test container
+      - name: Start strict 512 MiB container (no swap, one CPU)
         run: |
           docker rm -f syrok-artist-calibration
-          docker run -d --name syrok-artist-test --memory=1g --memory-swap=1g --cpus=2 \
+          docker run -d --name syrok-artist-512mb \
+            --memory=512m --memory-swap=512m --cpus=1 \
+            -e ARTIST_CPU_THREADS=1 -e MALLOC_ARENA_MAX=1 \
             -v "$PWD/range_data.txt:/app/models/vae_decoder_qu8/range_data.txt:ro" \
-            -p 8080:8080 syrok-artist-onnxstream:test
+            -p 8080:8080 syrok-artist-onnxstream:512mb
 
-      - name: Wait for 1 GB API
+      - name: Wait for 512 MiB API
         run: |
           for attempt in $(seq 1 60); do
-            if curl --fail --silent http://127.0.0.1:8080/artist/status; then
-              exit 0
-            fi
+            if curl --fail --silent http://127.0.0.1:8080/artist/status; then exit 0; fi
             sleep 2
           done
-          docker logs syrok-artist-test
+          docker logs syrok-artist-512mb
           exit 1
 
-      - name: Generate image with 1 GB RAM and no swap
+      - name: Generate real 512x512 PNG under 512 MiB hard cap
         run: |
+          (while [ "$(docker inspect -f '{{.State.Running}}' syrok-artist-512mb 2>/dev/null)" = "true" ]; do
+             docker stats --no-stream --format '{{.MemUsage}}' syrok-artist-512mb >> memory-usage.log || true
+             sleep 5
+           done) &
+          MONITOR_PID=$!
           python - <<'PY'
           import base64, json, time, urllib.error, urllib.request
           payload = json.dumps({
               "prompt": "a small red fox sitting in a snowy forest, soft morning light, detailed digital illustration",
-              "width": 512, "height": 512, "steps": 10, "seed": 20261130, "format": "png"
+              "width": 512, "height": 512, "steps": 6, "seed": 20261201, "format": "png"
           }).encode()
-          request = urllib.request.Request(
-              "http://127.0.0.1:8080/artist/generate",
-              data=payload, headers={"Content-Type": "application/json"}, method="POST"
-          )
+          request = urllib.request.Request("http://127.0.0.1:8080/artist/generate", data=payload,
+              headers={"Content-Type": "application/json"}, method="POST")
           started = time.time()
           try:
               with urllib.request.urlopen(request, timeout=10800) as response:
                   result = json.load(response)
           except urllib.error.HTTPError as error:
               print("Generation HTTP status:", error.code)
-              print("Generation error response:", error.read().decode("utf-8", errors="replace"))
+              print("Generation error:", error.read().decode("utf-8", errors="replace"))
               raise SystemExit(1)
           image_url = result.get("imageDataUrl") or result.get("image_data_url")
           if not image_url or not image_url.startswith("data:image/png;base64,"):
               raise SystemExit("API did not return a PNG data URL: " + json.dumps(result)[:2000])
-          with open("smoke-test.png", "wb") as output:
+          with open("smoke-test-512mb.png", "wb") as output:
               output.write(base64.b64decode(image_url.split(",", 1)[1]))
-          print("1 GB generation completed in", round(time.time() - started, 1), "seconds")
+          print("512 MiB generation seconds:", round(time.time() - started, 1))
           print("Validation:", result.get("validation"))
           PY
+          wait "$MONITOR_PID" || true
+          docker inspect -f 'OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}}' syrok-artist-512mb | tee container-exit.txt
+          grep -q 'OOMKilled=false' container-exit.txt
+          test -s smoke-test-512mb.png
 
-      - name: Save generated image as workflow artifact
+      - name: Upload generated PNG and memory log
         uses: actions/upload-artifact@v4
         with:
-          name: syrok-artist-onnxstream-1gb-smoke-test
-          path: smoke-test.png
+          name: syrok-artist-onnxstream-512mb-smoke-test
+          path: |
+            smoke-test-512mb.png
+            memory-usage.log
+            container-exit.txt
           if-no-files-found: error
           retention-days: 3
 
-      - name: Show API logs
+      - name: Show container logs
         if: always()
-        run: docker logs syrok-artist-test || docker logs syrok-artist-calibration || true
+        run: docker logs syrok-artist-512mb || docker logs syrok-artist-calibration || true
