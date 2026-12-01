@@ -1,21 +1,21 @@
-name: OnnxStream 512 MB diagnostic (256px)
+name: OnnxStream 512 MB diagnostic (512px)
 
 on:
   push:
     branches:
-      - test/onnxstream-512mb-diagnostic
+      - test/onnxstream-512mb-512px
     paths:
       - "app.py"
       - "Dockerfile"
       - "requirements.txt"
       - "image_checks.py"
-      - ".github/workflows/onnxstream-512mb-diagnostic.yml"
+      - ".github/workflows/onnxstream-512mb-512pxnostic.yml"
 
 permissions:
   contents: read
 
 concurrency:
-  group: syrok-artist-onnxstream-512mb-diagnostic-${{ github.ref }}
+  group: syrok-artist-onnxstream-512mb-512pxnostic-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -27,10 +27,10 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Build CPU image and download model weights
-        run: docker build --progress=plain -t syrok-artist-onnxstream:512mb-diag .
+        run: docker build --progress=plain -t syrok-artist-onnxstream:512mb-512px .
 
       - name: Start VAE calibration container
-        run: docker run -d --name syrok-artist-calibration -p 8080:8080 syrok-artist-onnxstream:512mb-diag
+        run: docker run -d --name syrok-artist-calibration -p 8080:8080 syrok-artist-onnxstream:512mb-512px
 
       - name: Wait for calibration API
         run: |
@@ -64,11 +64,11 @@ jobs:
       - name: Start strict 512 MiB container
         run: |
           docker rm -f syrok-artist-calibration
-          docker run -d --name syrok-artist-512mb-diag \
+          docker run -d --name syrok-artist-512mb-512px \
             --memory=512m --memory-swap=512m --cpus=1 \
             -e ARTIST_CPU_THREADS=1 -e MALLOC_ARENA_MAX=1 \
             -v "$PWD/range_data.txt:/app/models/vae_decoder_qu8/range_data.txt:ro" \
-            -p 8080:8080 syrok-artist-onnxstream:512mb-diag
+            -p 8080:8080 syrok-artist-onnxstream:512mb-512px
 
       - name: Wait for diagnostic API
         run: |
@@ -76,25 +76,25 @@ jobs:
             if curl --fail --silent http://127.0.0.1:8080/artist/status; then exit 0; fi
             sleep 2
           done
-          docker logs syrok-artist-512mb-diag
+          docker logs syrok-artist-512mb-512px
           exit 1
 
-      - name: Run 256px generation and continuously record diagnostics
+      - name: Run 512px generation and continuously record diagnostics
         run: |
-          (while [ "$(docker inspect -f '{{.State.Running}}' syrok-artist-512mb-diag 2>/dev/null)" = "true" ]; do
+          (while [ "$(docker inspect -f '{{.State.Running}}' syrok-artist-512mb-512px 2>/dev/null)" = "true" ]; do
              printf '%s ' "$(date -u +%FT%TZ)" >> memory-usage.log
-             docker stats --no-stream --format 'memory={{.MemUsage}} cpu={{.CPUPerc}}' syrok-artist-512mb-diag >> memory-usage.log || true
+             docker stats --no-stream --format 'memory={{.MemUsage}} cpu={{.CPUPerc}}' syrok-artist-512mb-512px >> memory-usage.log || true
              sleep 5
            done) &
           STATS_PID=$!
-          (docker logs -f syrok-artist-512mb-diag > container-live.log 2>&1) &
+          (docker logs -f syrok-artist-512mb-512px > container-live.log 2>&1) &
           LOG_PID=$!
           set +e
           python - <<'PY'
           import base64, json, time, urllib.error, urllib.request
           payload = json.dumps({
               "prompt": "a simple red apple on a plain table, digital illustration",
-              "width": 256, "height": 256, "steps": 4, "seed": 20261201, "format": "png"
+              "width": 512, "height": 512, "steps": 4, "seed": 20261201, "format": "png"
           }).encode()
           request = urllib.request.Request("http://127.0.0.1:8080/artist/generate", data=payload,
               headers={"Content-Type": "application/json"}, method="POST")
@@ -108,29 +108,29 @@ jobs:
           image_url = result.get("imageDataUrl") or result.get("image_data_url")
           if not image_url or not image_url.startswith("data:image/png;base64,"):
               raise SystemExit("API did not return a PNG data URL: " + json.dumps(result)[:2000])
-          with open("smoke-test-512mb-256px.png", "wb") as output:
+          with open("smoke-test-512mb-512px.png", "wb") as output:
               output.write(base64.b64decode(image_url.split(",", 1)[1]))
-          print("256px generation seconds:", round(time.time() - started, 1))
+          print("512px generation seconds:", round(time.time() - started, 1))
           print("Validation:", result.get("validation"))
           PY
           GEN_EXIT=$?
           set -e
           kill "$STATS_PID" "$LOG_PID" 2>/dev/null || true
-          docker inspect -f 'OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}}' syrok-artist-512mb-diag | tee container-exit.txt
+          docker inspect -f 'OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}}' syrok-artist-512mb-512px | tee container-exit.txt
           echo "Generation process exit: $GEN_EXIT"
           echo "---- Last container logs ----"
           tail -n 200 container-live.log || true
           if [ "$GEN_EXIT" -ne 0 ]; then exit "$GEN_EXIT"; fi
           grep -q 'OOMKilled=false' container-exit.txt
-          test -s smoke-test-512mb-256px.png
+          test -s smoke-test-512mb-512px.png
 
       - name: Upload diagnostics and generated image
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: syrok-artist-512mb-diagnostic-256px
+          name: syrok-artist-512mb-512pxnostic-512px
           path: |
-            smoke-test-512mb-256px.png
+            smoke-test-512mb-512px.png
             memory-usage.log
             container-live.log
             container-exit.txt
