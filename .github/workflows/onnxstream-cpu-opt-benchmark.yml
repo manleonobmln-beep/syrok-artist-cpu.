@@ -1,0 +1,134 @@
+name: Syrok Artist CPU optimization benchmark (512 MiB)
+
+on:
+  push:
+    branches:
+      - test/onnxstream-cpu-opt-20261201
+    paths:
+      - "Dockerfile"
+      - ".github/workflows/onnxstream-cpu-opt-benchmark.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: syrok-artist-cpu-opt-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout isolated optimization branch
+        uses: actions/checkout@v4
+
+      - name: Build OnnxStream with MAX_SPEED enabled
+        run: docker build --progress=plain -t syrok-artist-onnxstream:cpu-opt .
+
+      - name: Start VAE calibration container
+        run: docker run -d --name syrok-artist-calibration -p 8080:8080 syrok-artist-onnxstream:cpu-opt
+
+      - name: Wait for calibration API
+        run: |
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent http://127.0.0.1:8080/artist/status; then exit 0; fi
+            sleep 2
+          done
+          docker logs syrok-artist-calibration
+          exit 1
+
+      - name: Calibrate VAE using 10 steps
+        run: |
+          python - <<'PY'
+          import json, time, urllib.request
+          payload = json.dumps({
+              "prompt": "a simple red apple on a plain table, digital illustration",
+              "width": 512, "height": 512, "steps": 10, "seed": 20261201, "format": "png"
+          }).encode()
+          request = urllib.request.Request("http://127.0.0.1:8080/artist/generate", data=payload,
+              headers={"Content-Type": "application/json"}, method="POST")
+          started = time.time()
+          with urllib.request.urlopen(request, timeout=10800) as response:
+              result = json.load(response)
+          print("Calibration seconds:", round(time.time() - started, 1))
+          print("Validation:", result.get("validation"))
+          PY
+          docker cp syrok-artist-calibration:/app/models/vae_decoder_qu8/range_data.txt ./range_data.txt
+          test -s range_data.txt
+          echo "Calibration data bytes: $(wc -c < range_data.txt)"
+
+      - name: Start strict 512 MiB / 2 CPU benchmark container
+        run: |
+          docker rm -f syrok-artist-calibration
+          docker run -d --name syrok-artist-cpu-opt \
+            --memory=512m --memory-swap=512m --cpus=2 \
+            -e ARTIST_CPU_THREADS=2 -e MALLOC_ARENA_MAX=1 \
+            -v "$PWD/range_data.txt:/app/models/vae_decoder_qu8/range_data.txt:ro" \
+            -p 8080:8080 syrok-artist-onnxstream:cpu-opt
+
+      - name: Wait for benchmark API
+        run: |
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent http://127.0.0.1:8080/artist/status; then exit 0; fi
+            sleep 2
+          done
+          docker logs syrok-artist-cpu-opt
+          exit 1
+
+      - name: Run three 512px generations at 10 steps and record RAM
+        run: |
+          (while [ "$(docker inspect -f '{{.State.Running}}' syrok-artist-cpu-opt 2>/dev/null)" = "true" ]; do
+             printf '%s ' "$(date -u +%FT%TZ)" >> memory-usage.log
+             docker stats --no-stream --format 'memory={{.MemUsage}} cpu={{.CPUPerc}}' syrok-artist-cpu-opt >> memory-usage.log || true
+             sleep 5
+           done) &
+          STATS_PID=$!
+          (docker logs -f syrok-artist-cpu-opt > container-live.log 2>&1) &
+          LOG_PID=$!
+          set +e
+          python - <<'PY'
+          import base64, json, time, urllib.request
+          for index in range(1, 4):
+              payload = json.dumps({
+                  "prompt": "a simple red apple on a plain table, digital illustration",
+                  "width": 512, "height": 512, "steps": 10, "seed": 20261201 + index, "format": "png"
+              }).encode()
+              request = urllib.request.Request("http://127.0.0.1:8080/artist/generate", data=payload,
+                  headers={"Content-Type": "application/json"}, method="POST")
+              started = time.time()
+              with urllib.request.urlopen(request, timeout=3600) as response:
+                  result = json.load(response)
+              image_url = result.get("imageDataUrl") or result.get("image_data_url")
+              if not image_url or not image_url.startswith("data:image/png;base64,"):
+                  raise SystemExit("API did not return a PNG data URL: " + json.dumps(result)[:2000])
+              filename = f"cpu-opt-512px-{index}.png"
+              with open(filename, "wb") as output:
+                  output.write(base64.b64decode(image_url.split(",", 1)[1]))
+              print(f"Generation {index} seconds:", round(time.time() - started, 1))
+              print(f"Generation {index} validation:", result.get("validation"))
+          PY
+          GEN_EXIT=$?
+          set -e
+          kill "$STATS_PID" "$LOG_PID" 2>/dev/null || true
+          docker inspect -f 'OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}}' syrok-artist-cpu-opt | tee container-exit.txt
+          echo "Generation process exit: $GEN_EXIT"
+          tail -n 200 container-live.log || true
+          if [ "$GEN_EXIT" -ne 0 ]; then exit "$GEN_EXIT"; fi
+          grep -q 'OOMKilled=false' container-exit.txt
+          test -s cpu-opt-512px-1.png
+          test -s cpu-opt-512px-2.png
+          test -s cpu-opt-512px-3.png
+
+      - name: Upload benchmark diagnostics and images
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: syrok-artist-cpu-opt-512mb-10steps
+          path: |
+            cpu-opt-512px-*.png
+            memory-usage.log
+            container-live.log
+            container-exit.txt
+          if-no-files-found: warn
+          retention-days: 3
