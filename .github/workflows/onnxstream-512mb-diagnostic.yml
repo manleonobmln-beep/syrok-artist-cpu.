@@ -9,13 +9,13 @@ on:
       - "Dockerfile"
       - "requirements.txt"
       - "image_checks.py"
-      - ".github/workflows/onnxstream-512mb-512pxnostic.yml"
+      - ".github/workflows/onnxstream-512mb-diagnostic.yml"
 
 permissions:
   contents: read
 
 concurrency:
-  group: syrok-artist-onnxstream-512mb-512pxnostic-${{ github.ref }}
+  group: syrok-artist-onnxstream-512mb-512px-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -128,7 +128,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: syrok-artist-512mb-512pxnostic-512px
+          name: syrok-artist-512mb-512px-512px
           path: |
             smoke-test-512mb-512px.png
             memory-usage.log
