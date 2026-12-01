@@ -17,6 +17,7 @@ from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field, field_validator
 
 from image_checks import ImageValidationError, images_differ, validate_image
+from character_memory import delete_character, get_character, list_characters, save_character
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
 logger = logging.getLogger("syrok_artist")
@@ -56,6 +57,34 @@ TEST_PROMPTS = [
 ]
 
 
+class CharacterRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    description: str = Field(min_length=10, max_length=1800)
+
+
+class SequenceRequest(BaseModel):
+    character_id: str = Field(min_length=1, max_length=80)
+    actions: list[str] = Field(min_length=2, max_length=4)
+    width: int = Field(default=512, ge=MIN_IMAGE_SIDE, le=MAX_IMAGE_SIDE)
+    height: int = Field(default=512, ge=MIN_IMAGE_SIDE, le=MAX_IMAGE_SIDE)
+    seed: int = Field(default=20261201, ge=0, le=2**32 - 1)
+    steps: int = Field(default=10, ge=1, le=20)
+
+    @field_validator("width", "height")
+    @classmethod
+    def sequence_multiple_of_8(cls, v: int) -> int:
+        if v % 8:
+            raise ValueError("must be a multiple of 8")
+        return v
+
+    @field_validator("actions")
+    @classmethod
+    def valid_actions(cls, values: list[str]) -> list[str]:
+        if any(not value.strip() or len(value) > 240 for value in values):
+            raise ValueError("each action must contain 1–240 characters")
+        return [value.strip() for value in values]
+
+
 class GenerateRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=4000)
     width: int = Field(default=512, ge=MIN_IMAGE_SIDE, le=MAX_IMAGE_SIDE)
@@ -72,6 +101,59 @@ class GenerateRequest(BaseModel):
         if v % 8:
             raise ValueError("must be a multiple of 8")
         return v
+
+
+def run_sequence_job(parent_id: str, body: SequenceRequest, character: dict):
+    if not generation_lock.acquire(blocking=False):
+        fail_job(parent_id, "A generation is already running. Please wait.")
+        return
+    frame_ids = []
+    try:
+        with jobs_lock:
+            jobs[parent_id].update(status="running", updated_at=now_iso())
+        for index, action in enumerate(body.actions, start=1):
+            child_id = new_job("character_frame")
+            frame_ids.append(child_id)
+            # Same character description and seed are reused. This is only text/seed
+            # consistency; without image conditioning, visual identity is not guaranteed.
+            prompt = (
+                f"Character design, keep the same character: {character['description']}. "
+                f"Scene/action for frame {index}: {action}. "
+                "Maintain the exact same face, hairstyle, clothing, colors and accessories."
+            )
+            frame_request = GenerateRequest(
+                prompt=prompt, width=body.width, height=body.height,
+                seed=body.seed, steps=body.steps
+            )
+            with jobs_lock:
+                jobs[child_id].update(status="running", updated_at=now_iso())
+            try:
+                result = generate_image(frame_request)
+                store_result(child_id, result)
+            except Exception as exc:
+                fail_job(child_id, str(exc)[:300])
+                raise
+        with jobs_lock:
+            jobs[parent_id].update(
+                status="sequence_completed",
+                character_id=character["id"],
+                character_name=character["name"],
+                frame_job_ids=frame_ids,
+                frame_count=len(frame_ids),
+                identity_mode="text_description_and_fixed_seed_only",
+                identity_guaranteed=False,
+                updated_at=now_iso(),
+            )
+    except Exception as exc:
+        with jobs_lock:
+            jobs[parent_id].update(
+                status="failed",
+                error=f"Sequence stopped after {len(frame_ids)} frame(s): {str(exc)[:250]}",
+                frame_job_ids=frame_ids,
+                updated_at=now_iso(),
+            )
+    finally:
+        generation_lock.release()
 
 
 def now_iso():
@@ -286,6 +368,59 @@ def job_view(job_id: str, job: dict, base: str = "") -> dict:
         view["imageDataUrl"] = data_url  # name used by the existing adapter
         view["image_url"] = f"{base}/artist/images/{job_id}"
     return view
+
+
+@app.post("/artist/characters")
+def create_or_update_character(body: CharacterRequest, character_id: Optional[str] = None,
+                               authorization: Optional[str] = Header(default=None)):
+    check_auth(authorization)
+    if character_id and not get_character(character_id):
+        raise HTTPException(status_code=404, detail="Character not found")
+    return save_character(body.name.strip(), body.description.strip(), character_id)
+
+
+@app.get("/artist/characters")
+def characters(authorization: Optional[str] = Header(default=None)):
+    check_auth(authorization)
+    return {"characters": list_characters()}
+
+
+@app.get("/artist/characters/{character_id}")
+def character_detail(character_id: str, authorization: Optional[str] = Header(default=None)):
+    check_auth(authorization)
+    character = get_character(character_id)
+    if not character:
+        raise HTTPException(status_code=404, detail="Character not found")
+    return character
+
+
+@app.delete("/artist/characters/{character_id}")
+def remove_character(character_id: str, authorization: Optional[str] = Header(default=None)):
+    check_auth(authorization)
+    if not delete_character(character_id):
+        raise HTTPException(status_code=404, detail="Character not found")
+    return {"deleted": True, "character_id": character_id}
+
+
+@app.post("/artist/generate-sequence-async", status_code=202)
+def generate_character_sequence(body: SequenceRequest, background_tasks: BackgroundTasks,
+                                authorization: Optional[str] = Header(default=None)):
+    check_auth(authorization)
+    character = get_character(body.character_id)
+    if not character:
+        raise HTTPException(status_code=404, detail="Character not found")
+    if generation_lock.locked():
+        raise HTTPException(status_code=409, detail="A generation is already running. Please wait.")
+    parent_id = new_job("character_sequence")
+    background_tasks.add_task(run_sequence_job, parent_id, body, character)
+    return {
+        "job_id": parent_id,
+        "status": "queued",
+        "status_url": f"/artist/jobs/{parent_id}",
+        "requested_frames": len(body.actions),
+        "identity_guaranteed": False,
+        "note": "The same text profile and seed are reused; image-level identity is not guaranteed."
+    }
 
 
 @app.get("/artist/status")
