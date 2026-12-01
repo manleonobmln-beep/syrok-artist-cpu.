@@ -24,7 +24,7 @@ RUN git clone --depth=1 https://github.com/vitoplantamura/OnnxStream.git /tmp/On
     # OnnxStream's generic read_file rejects a zero-byte calibration file. Skip
     # reading range_data on the first calibration pass; the decoder writes it.
     && sed -i 's/^                    model.read_range_data(/                    if (!g_main_args.m_decoder_calibrate) model.read_range_data(/' /tmp/OnnxStream/src/sd.cpp \
-    && cmake -S /tmp/OnnxStream/src -B /tmp/OnnxStream/build -DMAX_SPEED=OFF \
+    && cmake -S /tmp/OnnxStream/src -B /tmp/OnnxStream/build -DMAX_SPEED=ON \
     && cmake --build /tmp/OnnxStream/build --config Release --parallel 1 \
     && install -m 0755 /tmp/OnnxStream/build/sd /usr/local/bin/sd \
     && rm -rf /tmp/OnnxStream
