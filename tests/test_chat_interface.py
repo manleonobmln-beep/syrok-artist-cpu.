@@ -26,6 +26,8 @@ class ChatInterfaceTests(unittest.TestCase):
         self.assertEqual(app.CHAT_MAX_FILE_BYTES, 25 * 1024 * 1024)
         self.assertIn(".py", app.CHAT_TEXT_EXTENSIONS)
         self.assertIn(".json", app.CHAT_TEXT_EXTENSIONS)
+        self.assertEqual(app.CHAT_DOCX_EXTENSION, ".docx")
+        self.assertEqual(app.CHAT_XLSX_EXTENSION, ".xlsx")
 
 
 if __name__ == "__main__":
