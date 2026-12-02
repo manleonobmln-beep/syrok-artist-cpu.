@@ -749,9 +749,6 @@ def _call_chat_model(prompt: str, filename: str, content: str) -> str:
     return edited
 
 
-@app.post("/chat/message")
-
-
 def _call_chat_json_model(prompt: str, filename: str, content: str) -> dict:
     raw = _call_chat_model(
         prompt + (
@@ -1162,6 +1159,7 @@ def _validate_clumsy_preset_file(content: str, filename: str) -> str:
     return content
 
 
+@app.post("/chat/message")
 def edit_chat_files(body: ChatEditRequest, authorization: Optional[str] = Header(default=None)):
     """Edit supported text/code files and return downloadable result files."""
     check_auth(authorization)
