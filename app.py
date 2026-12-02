@@ -664,7 +664,6 @@ CHAT_APK_EXTENSION = ".apk"
 CHAT_RAR_EXTENSION = ".rar"
 CHAT_ARCHIVE_MAX_ENTRIES = 1000
 CHAT_ARCHIVE_MAX_UNPACKED = 80 * 1024 * 1024
-CHAT_ARCHIVE_TEXT_EXTENSIONS = CHAT_TEXT_EXTENSIONS | {".smali", ".properties", ".gradle", ".pro", ".xml"}
 CHAT_TEXT_EXTENSIONS = {
     ".txt", ".md", ".markdown", ".py", ".js", ".ts", ".jsx", ".tsx",
     ".html", ".htm", ".css", ".scss", ".json", ".jsonc", ".xml", ".yaml",
@@ -673,6 +672,8 @@ CHAT_TEXT_EXTENSIONS = {
     ".cs", ".go", ".rs", ".php", ".rb", ".swift", ".dart", ".vue",
     ".svelte", ".log", ".env.example"
 }
+
+CHAT_ARCHIVE_TEXT_EXTENSIONS = CHAT_TEXT_EXTENSIONS | {".smali", ".properties", ".gradle", ".pro", ".xml"}
 
 
 class ChatEditRequest(BaseModel):
