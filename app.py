@@ -655,6 +655,7 @@ CHAT_MAX_TEXT_CHARS = 100_000
 CHAT_EDITED_DIR = os.path.join(CHAT_UPLOAD_DIR, "edited")
 CHAT_DOCX_EXTENSION = ".docx"
 CHAT_XLSX_EXTENSION = ".xlsx"
+CHAT_PPTX_EXTENSION = ".pptx"
 CHAT_TEXT_EXTENSIONS = {
     ".txt", ".md", ".markdown", ".py", ".js", ".ts", ".jsx", ".tsx",
     ".html", ".htm", ".css", ".scss", ".json", ".jsonc", ".xml", ".yaml",
@@ -838,6 +839,62 @@ def _edit_xlsx_file(source_path: str, output_path: str, prompt: str, filename: s
 
 
 
+
+
+def _edit_pptx_file(source_path: str, output_path: str, prompt: str, filename: str):
+    try:
+        from pptx import Presentation
+    except ImportError:
+        raise HTTPException(status_code=503, detail="Поддержка PPTX не установлена на сервере.")
+    presentation = Presentation(source_path)
+    paragraph_refs = []
+    snapshot_lines = []
+    for slide_number, slide in enumerate(presentation.slides, start=1):
+        for shape in slide.shapes:
+            if getattr(shape, "has_text_frame", False):
+                for paragraph in shape.text_frame.paragraphs:
+                    paragraph_refs.append(paragraph)
+                    snapshot_lines.append(f"[{len(paragraph_refs)-1}] Слайд {slide_number}: {paragraph.text}")
+            if getattr(shape, "has_table", False):
+                for row in shape.table.rows:
+                    for cell in row.cells:
+                        for paragraph in cell.text_frame.paragraphs:
+                            paragraph_refs.append(paragraph)
+                            snapshot_lines.append(f"[{len(paragraph_refs)-1}] Слайд {slide_number}, таблица: {paragraph.text}")
+    snapshot = "\\n".join(snapshot_lines)
+    if len(snapshot) > CHAT_MAX_TEXT_CHARS:
+        raise HTTPException(status_code=413, detail=f"{filename}: презентация слишком большая.")
+    edited = _call_chat_model(
+        prompt + (
+            "\\nВерни все строки в том же формате [номер] текст, "
+            "сохрани номера и количество строк. Не меняй структуру слайдов."
+        ),
+        filename,
+        snapshot,
+    )
+    parsed = {}
+    for line in edited.splitlines():
+        if line.startswith("[") and "] " in line:
+            key, value = line[1:].split("] ", 1)
+            if key.isdigit():
+                parsed[int(key)] = value
+    if len(parsed) != len(paragraph_refs) or set(parsed) != set(range(len(paragraph_refs))):
+        raise HTTPException(
+            status_code=422,
+            detail="Для PPTX пока поддерживается редактирование текста без добавления или удаления текстовых блоков. Оригинал сохранён."
+        )
+    for index, paragraph in enumerate(paragraph_refs):
+        value = parsed[index]
+        if paragraph.runs:
+            paragraph.runs[0].text = value
+            for run in paragraph.runs[1:]:
+                run.text = ""
+        else:
+            paragraph.add_run().text = value
+    presentation.save(output_path)
+
+
+
 def edit_chat_files(body: ChatEditRequest, authorization: Optional[str] = Header(default=None)):
     """Edit supported text/code files and return downloadable result files."""
     check_auth(authorization)
@@ -854,7 +911,7 @@ def edit_chat_files(body: ChatEditRequest, authorization: Optional[str] = Header
         except (OSError, ValueError):
             filename = "file.txt"
         extension = os.path.splitext(filename)[1].lower()
-        if extension not in CHAT_TEXT_EXTENSIONS and extension not in (CHAT_DOCX_EXTENSION, CHAT_XLSX_EXTENSION):
+        if extension not in CHAT_TEXT_EXTENSIONS and extension not in (CHAT_DOCX_EXTENSION, CHAT_XLSX_EXTENSION, CHAT_PPTX_EXTENSION):
             raise HTTPException(
                 status_code=415,
                 detail=f"Формат {extension or '(без расширения)'} можно загрузить, но редактор этого формата пока не подключён."
@@ -866,6 +923,8 @@ def edit_chat_files(body: ChatEditRequest, authorization: Optional[str] = Header
             _edit_docx_file(source_path, output_path, body.prompt, filename)
         elif extension == CHAT_XLSX_EXTENSION:
             _edit_xlsx_file(source_path, output_path, body.prompt, filename)
+        elif extension == CHAT_PPTX_EXTENSION:
+            _edit_pptx_file(source_path, output_path, body.prompt, filename)
         else:
             try:
                 with open(source_path, "rb") as handle:
