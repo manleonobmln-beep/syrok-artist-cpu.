@@ -62,7 +62,7 @@ class ChatInterfaceTests(unittest.TestCase):
             pdf.drawString(72, 720, "Old PDF text")
             pdf.save()
 
-            with patch.object(app, "_call_chat_model", return_value="[PAGE 1]\\nNew PDF text"):
+            with patch.object(app, "_call_chat_model", return_value="[PAGE 1]\nNew PDF text"):
                 app._edit_pdf_file(source, output, "Change the text", "source.pdf")
 
             from pypdf import PdfReader
