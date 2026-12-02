@@ -656,6 +656,7 @@ CHAT_EDITED_DIR = os.path.join(CHAT_UPLOAD_DIR, "edited")
 CHAT_DOCX_EXTENSION = ".docx"
 CHAT_XLSX_EXTENSION = ".xlsx"
 CHAT_PPTX_EXTENSION = ".pptx"
+CHAT_PDF_EXTENSION = ".pdf"
 CHAT_TEXT_EXTENSIONS = {
     ".txt", ".md", ".markdown", ".py", ".js", ".ts", ".jsx", ".tsx",
     ".html", ".htm", ".css", ".scss", ".json", ".jsonc", ".xml", ".yaml",
@@ -895,6 +896,86 @@ def _edit_pptx_file(source_path: str, output_path: str, prompt: str, filename: s
 
 
 
+
+def _edit_pdf_file(source_path: str, output_path: str, prompt: str, filename: str):
+    """Rebuild a text-only PDF from extracted page text; original layout/images are not preserved."""
+    try:
+        from pypdf import PdfReader
+    except ImportError:
+        raise HTTPException(status_code=503, detail="Поддержка чтения PDF не установлена на сервере.")
+    try:
+        reader = PdfReader(source_path)
+        pages = [page.extract_text() or "" for page in reader.pages]
+    except Exception:
+        raise HTTPException(status_code=415, detail=f"{filename}: не удалось прочитать PDF (возможно, он зашифрован или повреждён).")
+    if not pages or not any(page.strip() for page in pages):
+        raise HTTPException(status_code=415, detail=f"{filename}: в PDF не найден извлекаемый текст. Сканам нужен OCR, он пока не подключён.")
+    snapshot = "\\n".join(f"[PAGE {index + 1}]\\n{text}" for index, text in enumerate(pages))
+    if len(snapshot) > CHAT_MAX_TEXT_CHARS:
+        raise HTTPException(status_code=413, detail=f"{filename}: текст PDF слишком большой для одного запроса.")
+    edited = _call_chat_model(
+        prompt + (
+            "\\nСохрани маркеры [PAGE N] отдельными строками и исходное количество страниц. "
+            "Верни полный текст каждой страницы."
+        ),
+        filename,
+        snapshot,
+    )
+    chunks = re.split(r"(?m)^\\[PAGE (\\d+)\\]\\s*$", edited)
+    if len(chunks) < 3 or len(chunks) % 2 == 0:
+        raise HTTPException(status_code=422, detail="ИИ изменил структуру страниц PDF. Оригинал сохранён.")
+    edited_pages = {}
+    for index in range(1, len(chunks), 2):
+        try:
+            page_number = int(chunks[index])
+        except ValueError:
+            raise HTTPException(status_code=422, detail="ИИ вернул неверный номер страницы.")
+        if page_number in edited_pages or page_number < 1 or page_number > len(pages):
+            raise HTTPException(status_code=422, detail="ИИ изменил нумерацию страниц PDF.")
+        edited_pages[page_number] = chunks[index + 1].strip()
+    if set(edited_pages) != set(range(1, len(pages) + 1)):
+        raise HTTPException(status_code=422, detail="ИИ удалил или добавил страницы. Оригинал сохранён.")
+    try:
+        from reportlab.lib.pagesizes import A4
+        from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+        from reportlab.lib.enums import TA_LEFT
+        from reportlab.pdfbase import pdfmetrics
+        from reportlab.pdfbase.ttfonts import TTFont
+        from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, PageBreak
+        from xml.sax.saxutils import escape
+    except ImportError:
+        raise HTTPException(status_code=503, detail="Генерация PDF не установлена на сервере.")
+    font_candidates = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+    ]
+    font_path = next((path for path in font_candidates if os.path.isfile(path)), None)
+    if not font_path:
+        raise HTTPException(status_code=503, detail="На сервере не найден шрифт с поддержкой кириллицы для создания PDF.")
+    try:
+        pdfmetrics.registerFont(TTFont("SyrokUnicode", font_path))
+        styles = getSampleStyleSheet()
+        body_style = ParagraphStyle(
+            "SyrokBody", parent=styles["BodyText"], fontName="SyrokUnicode",
+            fontSize=9, leading=13, alignment=TA_LEFT, spaceAfter=6,
+        )
+        story = []
+        for page_index, page_text in enumerate(edited_pages.values()):
+            for line in page_text.splitlines():
+                safe_line = escape(line).replace(" ", "&nbsp;") if not line.strip() else escape(line)
+                story.append(Paragraph(safe_line or " ", body_style))
+            if page_index < len(edited_pages) - 1:
+                story.append(PageBreak())
+        SimpleDocTemplate(output_path, pagesize=A4, title="Edited " + filename).build(story)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning("PDF rebuild failed: %s", exc)
+        raise HTTPException(status_code=422, detail="Не удалось собрать изменённый PDF. Исходный файл сохранён.")
+
+
+
 def edit_chat_files(body: ChatEditRequest, authorization: Optional[str] = Header(default=None)):
     """Edit supported text/code files and return downloadable result files."""
     check_auth(authorization)
@@ -911,7 +992,7 @@ def edit_chat_files(body: ChatEditRequest, authorization: Optional[str] = Header
         except (OSError, ValueError):
             filename = "file.txt"
         extension = os.path.splitext(filename)[1].lower()
-        if extension not in CHAT_TEXT_EXTENSIONS and extension not in (CHAT_DOCX_EXTENSION, CHAT_XLSX_EXTENSION, CHAT_PPTX_EXTENSION):
+        if extension not in CHAT_TEXT_EXTENSIONS and extension not in (CHAT_DOCX_EXTENSION, CHAT_XLSX_EXTENSION, CHAT_PPTX_EXTENSION, CHAT_PDF_EXTENSION):
             raise HTTPException(
                 status_code=415,
                 detail=f"Формат {extension or '(без расширения)'} можно загрузить, но редактор этого формата пока не подключён."
@@ -925,6 +1006,8 @@ def edit_chat_files(body: ChatEditRequest, authorization: Optional[str] = Header
             _edit_xlsx_file(source_path, output_path, body.prompt, filename)
         elif extension == CHAT_PPTX_EXTENSION:
             _edit_pptx_file(source_path, output_path, body.prompt, filename)
+        elif extension == CHAT_PDF_EXTENSION:
+            _edit_pdf_file(source_path, output_path, body.prompt, filename)
         else:
             try:
                 with open(source_path, "rb") as handle:
