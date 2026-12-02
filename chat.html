@@ -22,7 +22,7 @@ input[type=file]{display:none}#token{width:100%;background:#101219;border:1px so
 <section id="messages" aria-live="polite">
 <div class="msg bot">Прикрепи файл и напиши задачу: например, «исправь ошибки в коде», «переведи текст на русский» или «перепиши документ более понятно».
 
-Файлы любых типов можно загрузить. ИИ уже умеет редактировать текстовые и программные UTF‑8-файлы, DOCX и XLSX. PDF, изображения, аудио, архивы и другие форматы пока принимаются как вложения, но для редактирования им нужны отдельные обработчики. Файл не запускается на сервере.</div>
+Файлы любых типов можно загрузить. ИИ умеет редактировать текстовые и программные UTF‑8-файлы, DOCX, XLSX и PPTX. PDF, изображения, аудио, архивы и другие форматы пока принимаются как вложения, но для редактирования им нужны отдельные обработчики. В PPTX изменяется текст существующих блоков, без перестройки слайдов. Файл не запускается на сервере.</div>
 </section>
 <section class="composer">
 <label class="hint" for="token">Токен доступа приложения (если он включён):</label><input id="token" type="password" autocomplete="off" placeholder="Вставь свой токен; поле можно оставить пустым">
@@ -32,7 +32,7 @@ input[type=file]{display:none}#token{width:100%;background:#101219;border:1px so
 <textarea id="prompt" placeholder="Что именно нужно изменить?"></textarea>
 <button id="send">Редактировать</button>
 </div>
-<div class="hint">До 25 МБ на файл. Поддержка редактирования: TXT, MD, код, JSON, CSV, XML, YAML, SQL, DOCX и XLSX. PDF и другие форматы пока только загружаются. ИИ-провайдер должен быть настроен на сервере. Не загружай пароли, ключи и личные секреты.</div>
+<div class="hint">До 25 МБ на файл. Поддержка редактирования: TXT, MD, код, JSON, CSV, XML, YAML, SQL, DOCX, XLSX и PPTX. PDF и другие форматы пока только загружаются. ИИ-провайдер должен быть настроен на сервере. Не загружай пароли, ключи и личные секреты.</div>
 </section></main>
 <script>
 const input=document.getElementById('files'),list=document.getElementById('fileList'),messages=document.getElementById('messages'),promptBox=document.getElementById('prompt'),tokenBox=document.getElementById('token'),send=document.getElementById('send');
