@@ -13,6 +13,7 @@ class ChatInterfaceTests(unittest.TestCase):
         self.assertIn("/chat/upload", routes)
         self.assertIn("/chat/message", routes)
         self.assertIn("/chat/download/{attachment_id}", routes)
+        self.assertEqual(routes["/chat/message"].endpoint.__name__, "edit_chat_files")
 
     def test_chat_page_asset_exists(self):
         path = os.path.join(os.path.dirname(app.__file__), "chat.html")
