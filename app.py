@@ -1000,7 +1000,7 @@ def _edit_zip_or_apk_file(source_path: str, output_path: str, prompt: str, filen
             for info in infos:
                 name = info.filename.replace("\\", "/")
                 parts = name.split("/")
-                if name.startswith("/") or "\\x00" in name or re.match(r"^[A-Za-z]:", name) or any(part == ".." for part in parts):
+                if name.startswith("/") or "\x00" in name or re.match(r"^[A-Za-z]:", name) or any(part == ".." for part in parts):
                     raise HTTPException(status_code=415, detail=f"{filename}: обнаружен небезопасный путь внутри архива.")
                 if name in seen:
                     raise HTTPException(status_code=415, detail=f"{filename}: обнаружены повторяющиеся имена файлов.")
