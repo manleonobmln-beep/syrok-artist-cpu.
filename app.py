@@ -861,12 +861,12 @@ def _edit_pptx_file(source_path: str, output_path: str, prompt: str, filename: s
                         for paragraph in cell.text_frame.paragraphs:
                             paragraph_refs.append(paragraph)
                             snapshot_lines.append(f"[{len(paragraph_refs)-1}] Слайд {slide_number}, таблица: {paragraph.text}")
-    snapshot = "\\n".join(snapshot_lines)
+    snapshot = "\n".join(snapshot_lines)
     if len(snapshot) > CHAT_MAX_TEXT_CHARS:
         raise HTTPException(status_code=413, detail=f"{filename}: презентация слишком большая.")
     edited = _call_chat_model(
         prompt + (
-            "\\nВерни все строки в том же формате [номер] текст, "
+            "\nВерни все строки в том же формате [номер] текст, "
             "сохрани номера и количество строк. Не меняй структуру слайдов."
         ),
         filename,
