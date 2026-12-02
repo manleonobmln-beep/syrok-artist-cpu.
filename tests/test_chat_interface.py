@@ -1,5 +1,7 @@
 import os
+import tempfile
 import unittest
+from unittest.mock import patch
 
 import app
 
@@ -21,6 +23,26 @@ class ChatInterfaceTests(unittest.TestCase):
         self.assertIn("ИИ-провайдер", page)
         self.assertIn("/chat/message", page)
         self.assertIn("attachment_ids", page)
+
+
+    def test_pptx_editor_changes_text_and_keeps_presentation(self):
+        from pptx import Presentation
+        from pptx.util import Inches
+
+        with tempfile.TemporaryDirectory() as folder:
+            source = os.path.join(folder, "source.pptx")
+            output = os.path.join(folder, "edited.pptx")
+            presentation = Presentation()
+            slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+            shape = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(5), Inches(1))
+            shape.text = "Old title"
+            presentation.save(source)
+
+            with patch.object(app, "_call_chat_model", return_value="[0] New title"):
+                app._edit_pptx_file(source, output, "Change title", "source.pptx")
+
+            edited = Presentation(output)
+            self.assertEqual(edited.slides[0].shapes[0].text, "New title")
 
     def test_upload_size_limit_is_explicit(self):
         self.assertEqual(app.CHAT_MAX_FILE_BYTES, 25 * 1024 * 1024)
