@@ -743,7 +743,7 @@ def _call_chat_model(prompt: str, filename: str, content: str) -> str:
 def _call_chat_json_model(prompt: str, filename: str, content: str) -> dict:
     raw = _call_chat_model(
         prompt + (
-            "\\nВерни строго JSON-объект вида "
+            "\nВерни строго JSON-объект вида "
             '{"updates":[{"sheet":"имя листа","cell":"A1","value":"новое значение"}]}. '
             "Не меняй ячейки, которые не требуется менять."
         ),
@@ -770,12 +770,12 @@ def _edit_docx_file(source_path: str, output_path: str, prompt: str, filename: s
         for row in table.rows:
             for cell in row.cells:
                 paragraphs.extend(cell.paragraphs)
-    snapshot = "\\n".join(f"[{i}] {paragraph.text}" for i, paragraph in enumerate(paragraphs))
+    snapshot = "\n".join(f"[{i}] {paragraph.text}" for i, paragraph in enumerate(paragraphs))
     if len(snapshot) > CHAT_MAX_TEXT_CHARS:
         raise HTTPException(status_code=413, detail=f"{filename}: документ слишком большой.")
     edited = _call_chat_model(
         prompt + (
-            "\\nВерни весь текст документа в том же формате строк [номер] текст. "
+            "\nВерни весь текст документа в том же формате строк [номер] текст. "
             "Сохрани количество строк и номера: это нужно для сохранения структуры и форматирования."
         ),
         filename,
@@ -817,7 +817,7 @@ def _edit_xlsx_file(source_path: str, output_path: str, prompt: str, filename: s
             values = [f"{cell.coordinate}={cell.value}" for cell in row if cell.value is not None]
             if values:
                 snapshot_parts.append(" | ".join(values))
-    snapshot = "\\n".join(snapshot_parts)
+    snapshot = "\n".join(snapshot_parts)
     if len(snapshot) > CHAT_MAX_TEXT_CHARS:
         raise HTTPException(status_code=413, detail=f"{filename}: таблица слишком большая для одного запроса.")
     changes = _call_chat_json_model(prompt, filename, snapshot)
