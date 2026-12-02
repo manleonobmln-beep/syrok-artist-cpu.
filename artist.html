@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#11131b">
+<title>Сырок Artist — генератор изображений</title>
+<style>
+:root{color-scheme:dark;font-family:Inter,system-ui,Arial,sans-serif;background:#101116;color:#f4f5f7}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;padding:18px;display:grid;place-items:center}
+.app{width:min(980px,100%);background:#191b23;border:1px solid #303341;border-radius:22px;overflow:hidden;box-shadow:0 20px 70px #0007}
+header{padding:20px 22px;border-bottom:1px solid #303341;display:flex;align-items:center;gap:12px}
+.logo{width:42px;height:42px;border-radius:13px;background:#d9ec74;color:#202313;display:grid;place-items:center;font-size:23px;font-weight:900}
+h1{font-size:19px;margin:0}header p{font-size:12px;color:#a6a8b5;margin:4px 0 0}
+main{padding:20px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px}
+.panel{background:#20232d;border:1px solid #343847;border-radius:16px;padding:16px;min-width:0}
+label{display:block;color:#c7cad4;font-size:12px;margin:0 0 7px}
+textarea,input,select{width:100%;background:#101219;border:1px solid #383d4c;border-radius:10px;color:#f5f5f7;padding:11px;font:inherit}
+textarea{min-height:142px;resize:vertical;line-height:1.45}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px;margin-top:13px}
+button{border:0;border-radius:11px;padding:13px 16px;background:#d9ec74;color:#202313;font-weight:800;cursor:pointer}
+button:disabled{opacity:.55;cursor:wait}
+#generate{width:100%;margin-top:15px}
+.hint{font-size:11px;color:#9da1af;line-height:1.5;margin-top:12px}
+#status{font-size:13px;line-height:1.5;color:#d9ec74;min-height:22px;margin:12px 0}
+#preview{width:100%;display:block;aspect-ratio:1/1;object-fit:contain;background:#101219;border:1px dashed #414656;border-radius:12px}
+.result-actions{display:flex;gap:9px;margin-top:12px;flex-wrap:wrap}
+.result-actions a{color:#d9ec74;text-decoration:none;padding:10px 12px;border:1px solid #414656;border-radius:9px;font-size:13px}
+#details{font-size:11px;color:#a6a8b5;margin-top:10px;line-height:1.5}
+@media(max-width:720px){body{padding:9px}.app{border-radius:16px}main{grid-template-columns:1fr;padding:12px;gap:12px}header{padding:15px}.panel{padding:13px}}
+</style></head>
+<body><div class="app">
+<header><div class="logo">С</div><div><h1>Сырок Artist</h1><p>Генератор изображений · Stable Diffusion 1.5 · CPU</p></div></header>
+<main>
+<section class="panel">
+<label for="prompt">Опиши изображение</label>
+<textarea id="prompt" maxlength="4000" placeholder="Например: уютный домик у озера на закате, отражение гор в воде, детальная цифровая иллюстрация"></textarea>
+<div class="grid">
+<div><label for="width">Ширина</label><select id="width"><option>256</option><option>384</option><option selected>512</option></select></div>
+<div><label for="height">Высота</label><select id="height"><option>256</option><option>384</option><option selected>512</option></select></div>
+<div><label for="steps">Шаги (1–20)</label><input id="steps" type="number" min="1" max="20" value="10"></div>
+<div><label for="format">Формат</label><select id="format"><option value="png">PNG</option><option value="jpeg">JPEG</option><option value="webp">WebP</option></select></div>
+</div>
+<div style="margin-top:12px"><label for="seed">Seed (пусто — случайный)</label><input id="seed" type="number" min="0" max="4294967295" placeholder="Случайный"></div>
+<div style="margin-top:12px"><label for="token">Токен доступа (если включена авторизация)</label><input id="token" type="password" autocomplete="off" placeholder="Можно оставить пустым"></div>
+<button id="generate">Сгенерировать</button>
+<p class="hint">Генерация выполняется на CPU и может занять несколько минут. Пока обрабатывается один запрос, следующий будет ждать. Не обновляй страницу до завершения.</p>
+</section>
+<section class="panel">
+<label>Результат</label>
+<img id="preview" alt="Здесь появится сгенерированное изображение">
+<div id="status" role="status">Готов к генерации.</div>
+<div class="result-actions"><a id="download" href="#" download="syrok-artist.png" hidden>Скачать изображение</a></div>
+<div id="details"></div>
+</section>
+</main></div>
+<script>
+const $=id=>document.getElementById(id);
+const button=$('generate');
+let currentUrl=null;
+function authHeaders(){const h={};if($('token').value.trim())h.Authorization='Bearer '+$('token').value.trim();return h;}
+async function api(url,options={}){const headers=new Headers(options.headers||{});for(const [k,v] of Object.entries(authHeaders()))headers.set(k,v);const res=await fetch(url,{...options,headers});const data=await res.json().catch(()=>({detail:'Сервер вернул некорректный ответ'}));if(!res.ok)throw new Error(data.detail||'HTTP '+res.status);return data;}
+async function generate(){
+ const prompt=$('prompt').value.trim();if(!prompt){$('status').textContent='Сначала опиши изображение.';return;}
+ const steps=Number($('steps').value);if(!Number.isInteger(steps)||steps<1||steps>20){$('status').textContent='Число шагов должно быть от 1 до 20.';return;}
+ const payload={prompt,width:Number($('width').value),height:Number($('height').value),steps,format:$('format').value};
+ if($('seed').value.trim()!=='')payload.seed=Number($('seed').value);
+ button.disabled=true;button.textContent='Генерирую…';$('download').hidden=true;$('details').textContent='';
+ $('status').textContent='Отправляю задачу генератору…';
+ try{
+  const started=Date.now();
+  const job=await api('/artist/generate-async',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  let result;
+  while(true){
+   await new Promise(resolve=>setTimeout(resolve,2500));
+   result=await api('/artist/jobs/'+encodeURIComponent(job.job_id));
+   if(result.status==='completed')break;
+   if(result.status==='failed')throw new Error(result.error||'Генерация завершилась ошибкой.');
+   $('status').textContent=result.status==='running'?'Создаю изображение…':'Задача в очереди…';
+  }
+  if(!result.image_data_url)throw new Error('Готовое изображение не пришло от сервера.');
+  $('preview').src=result.image_data_url;
+  const mime=result.mime_type||'image/png';const ext=mime.includes('jpeg')?'jpg':mime.split('/')[1]||'png';
+  $('download').href=result.image_data_url;$('download').download='syrok-artist.'+ext;$('download').hidden=false;
+  $('status').textContent='Готово! Изображение создано.';
+  $('details').textContent='Размер: '+result.width+'×'+result.height+' · шаги: '+result.steps_used+' · seed: '+result.seed+' · время: '+result.seconds+' с · проверка изображения пройдена.';
+ }catch(error){$('status').textContent='Ошибка: '+error.message;}
+ finally{button.disabled=false;button.textContent='Сгенерировать';}
+}
+button.addEventListener('click',generate);
+$('prompt').addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();generate();}});
+</script></body></html>
