@@ -910,18 +910,18 @@ def _edit_pdf_file(source_path: str, output_path: str, prompt: str, filename: st
         raise HTTPException(status_code=415, detail=f"{filename}: не удалось прочитать PDF (возможно, он зашифрован или повреждён).")
     if not pages or not any(page.strip() for page in pages):
         raise HTTPException(status_code=415, detail=f"{filename}: в PDF не найден извлекаемый текст. Сканам нужен OCR, он пока не подключён.")
-    snapshot = "\\n".join(f"[PAGE {index + 1}]\\n{text}" for index, text in enumerate(pages))
+    snapshot = "\n".join(f"[PAGE {index + 1}]\n{text}" for index, text in enumerate(pages))
     if len(snapshot) > CHAT_MAX_TEXT_CHARS:
         raise HTTPException(status_code=413, detail=f"{filename}: текст PDF слишком большой для одного запроса.")
     edited = _call_chat_model(
         prompt + (
-            "\\nСохрани маркеры [PAGE N] отдельными строками и исходное количество страниц. "
+            "\nСохрани маркеры [PAGE N] отдельными строками и исходное количество страниц. "
             "Верни полный текст каждой страницы."
         ),
         filename,
         snapshot,
     )
-    chunks = re.split(r"(?m)^\\[PAGE (\\d+)\\]\\s*$", edited)
+    chunks = re.split(r"(?m)^\[PAGE (\d+)\]\s*$", edited)
     if len(chunks) < 3 or len(chunks) % 2 == 0:
         raise HTTPException(status_code=422, detail="ИИ изменил структуру страниц PDF. Оригинал сохранён.")
     edited_pages = {}
