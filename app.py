@@ -998,9 +998,9 @@ def _edit_zip_or_apk_file(source_path: str, output_path: str, prompt: str, filen
             editable = {}
             total_chars = 0
             for info in infos:
-                name = info.filename.replace("\\\\", "/")
+                name = info.filename.replace("\\", "/")
                 parts = name.split("/")
-                if name.startswith("/") or any(part in ("..", "") for part in parts if part != ""):
+                if name.startswith("/") or "\\x00" in name or re.match(r"^[A-Za-z]:", name) or any(part == ".." for part in parts):
                     raise HTTPException(status_code=415, detail=f"{filename}: обнаружен небезопасный путь внутри архива.")
                 if name in seen:
                     raise HTTPException(status_code=415, detail=f"{filename}: обнаружены повторяющиеся имена файлов.")
@@ -1060,7 +1060,7 @@ def _edit_zip_or_apk_file(source_path: str, output_path: str, prompt: str, filen
                 if info.is_dir():
                     temp_entries.append((info, b""))
                     continue
-                name = info.filename.replace("\\\\", "/")
+                name = info.filename.replace("\\", "/")
                 if name in changed:
                     data = changed[name].encode("utf-8")
                 elif is_apk and name.upper().startswith("META-INF/") and name.lower().endswith((".rsa", ".dsa", ".ec", ".sf", "manifest.mf")):
@@ -1098,7 +1098,7 @@ def _edit_rar_file(source_path: str, output_path: str, prompt: str, filename: st
             try:
                 with zipfile.ZipFile(temp_zip, "w", compression=zipfile.ZIP_DEFLATED) as converted:
                     for info in infos:
-                        name = info.filename.replace("\\\\", "/")
+                        name = info.filename.replace("\\", "/")
                         parts = name.split("/")
                         if name.startswith("/") or any(part == ".." for part in parts) or re.match(r"^[A-Za-z]:", name):
                             raise HTTPException(status_code=415, detail=f"{filename}: обнаружен небезопасный путь внутри RAR.")
