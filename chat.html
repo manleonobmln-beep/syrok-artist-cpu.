@@ -32,7 +32,7 @@ input[type=file]{display:none}#token{width:100%;background:#101219;border:1px so
 <textarea id="prompt" placeholder="Что именно нужно изменить?"></textarea>
 <button id="send">Редактировать</button>
 </div>
-<div class="hint">До 25 МБ на файл. Поддержка редактирования: TXT, MD, код, JSON, CSV, XML, YAML, SQL, DOCX, XLSX, PPTX и текстовые PDF (с пересборкой без исходной вёрстки). Сканированные PDF, изображения и другие бинарные форматы пока не редактируются. ZIP, APK и RAR поддерживаются с ограничениями. ИИ-провайдер должен быть настроен на сервере. Не загружай пароли, ключи и личные секреты.</div>
+<div class="hint">До 25 МБ на файл. Поддержка редактирования: TXT, MD, CFG, config.txt для Clumsy, код, JSON, CSV, XML, YAML, SQL, DOCX, XLSX, PPTX и текстовые PDF (с пересборкой без исходной вёрстки). Сканированные PDF, изображения и другие бинарные форматы пока не редактируются. ZIP, APK и RAR поддерживаются с ограничениями. Для Clumsy проверяется структура списка пресетов, но не правильность выражений фильтра. ИИ-провайдер должен быть настроен на сервере. Не загружай пароли, ключи и личные секреты.</div>
 </section></main>
 <script>
 const input=document.getElementById('files'),list=document.getElementById('fileList'),messages=document.getElementById('messages'),promptBox=document.getElementById('prompt'),tokenBox=document.getElementById('token'),send=document.getElementById('send');
