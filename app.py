@@ -465,6 +465,8 @@ async def upload_chat_file(file: UploadFile = File(...),
         raise
     finally:
         await file.close()
+    with open(stored_path + ".meta", "w", encoding="utf-8") as metadata:
+        _json.dump({"filename": original_name, "content_type": file.content_type or "application/octet-stream"}, metadata)
     return {
         "attachment_id": attachment_id,
         "filename": original_name,
