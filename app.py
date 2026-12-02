@@ -1125,6 +1125,43 @@ def _edit_rar_file(source_path: str, output_path: str, prompt: str, filename: st
         )
 
 
+
+def _validate_clumsy_preset_file(content: str, filename: str) -> str:
+    """Validate Clumsy's plain-text preset list without executing filter expressions."""
+    records = 0
+    names = set()
+    for line_number, raw_line in enumerate(content.splitlines(), start=1):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if ":" not in line:
+            raise HTTPException(
+                status_code=422,
+                detail=f"{filename}: строка {line_number} должна иметь формат «название: фильтр».",
+            )
+        name, expression = line.split(":", 1)
+        name, expression = name.strip(), expression.strip()
+        if not name or not expression:
+            raise HTTPException(
+                status_code=422,
+                detail=f"{filename}: строка {line_number} содержит пустое название или фильтр.",
+            )
+        normalized = name.casefold()
+        if normalized in names:
+            raise HTTPException(
+                status_code=422,
+                detail=f"{filename}: повторяется название пресета в строке {line_number}.",
+            )
+        names.add(normalized)
+        records += 1
+        if records > 64:
+            raise HTTPException(
+                status_code=422,
+                detail=f"{filename}: в списке больше 64 пресетов.",
+            )
+    return content
+
+
 def edit_chat_files(body: ChatEditRequest, authorization: Optional[str] = Header(default=None)):
     """Edit supported text/code files and return downloadable result files."""
     check_auth(authorization)
@@ -1173,7 +1210,17 @@ def edit_chat_files(body: ChatEditRequest, authorization: Optional[str] = Header
                 raise HTTPException(status_code=415, detail=f"{filename}: файл не распознан как UTF-8 текст.")
             if len(content) > CHAT_MAX_TEXT_CHARS:
                 raise HTTPException(status_code=413, detail=f"{filename}: текст слишком большой для одного запроса.")
-            edited = _call_chat_model(body.prompt, filename, content)
+            clumsy_preset_file = os.path.basename(filename).lower() in {"config.txt", "clumsy.cfg", "clumsy.txt"}
+            model_prompt = body.prompt
+            if clumsy_preset_file:
+                model_prompt += (
+                    "\nЭто текстовый список пресетов Clumsy. Сохрани комментарии с # и пустые строки. "
+                    "Каждая запись должна иметь вид «название: выражение фильтра». Не добавляй команды запуска "
+                    "или инструкции для сторонних программ; не меняй формат на JSON."
+                )
+            edited = _call_chat_model(model_prompt, filename, content)
+            if clumsy_preset_file:
+                _validate_clumsy_preset_file(edited, filename)
             with open(output_path, "w", encoding="utf-8", newline="") as handle:
                 handle.write(edited)
         results.append({
