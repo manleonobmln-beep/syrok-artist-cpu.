@@ -961,7 +961,7 @@ def _edit_pdf_file(source_path: str, output_path: str, prompt: str, filename: st
             fontSize=9, leading=13, alignment=TA_LEFT, spaceAfter=6,
         )
         story = []
-        for page_index, page_text in enumerate(edited_pages.values()):
+        for page_index, (_, page_text) in enumerate(sorted(edited_pages.items())):
             for line in page_text.splitlines():
                 safe_line = escape(line).replace(" ", "&nbsp;") if not line.strip() else escape(line)
                 story.append(Paragraph(safe_line or " ", body_style))
