@@ -118,6 +118,26 @@ class ChatInterfaceTests(unittest.TestCase):
                 app._edit_zip_or_apk_file(source, output, "Edit", "unsafe.zip")
             self.assertEqual(raised.exception.status_code, 415)
 
+
+    def test_clumsy_preset_validator_accepts_comments_and_named_filters(self):
+        content = "# common presets\nDNS: udp.DstPort == 53\nHTTPS: tcp.DstPort == 443\n"
+        self.assertEqual(app._validate_clumsy_preset_file(content, "config.txt"), content)
+
+    def test_clumsy_preset_validator_rejects_malformed_and_duplicate_lines(self):
+        from fastapi import HTTPException
+
+        for content in ("missing separator\n", "empty filter: \n", "DNS: udp\n dns: tcp\n"):
+            with self.subTest(content=content):
+                with self.assertRaises(HTTPException):
+                    app._validate_clumsy_preset_file(content, "config.txt")
+
+    def test_clumsy_preset_validator_enforces_64_presets(self):
+        from fastapi import HTTPException
+
+        content = "".join(f"Preset {index}: udp\n" for index in range(65))
+        with self.assertRaises(HTTPException):
+            app._validate_clumsy_preset_file(content, "config.txt")
+
     def test_upload_size_limit_is_explicit(self):
         self.assertEqual(app.CHAT_MAX_FILE_BYTES, 25 * 1024 * 1024)
         self.assertIn(".py", app.CHAT_TEXT_EXTENSIONS)
