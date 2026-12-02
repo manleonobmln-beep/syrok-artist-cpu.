@@ -6,6 +6,7 @@ import urllib.error
 import urllib.request
 import logging
 import os
+import re
 import subprocess
 import tempfile
 import threading
@@ -827,9 +828,12 @@ def _edit_xlsx_file(source_path: str, output_path: str, prompt: str, filename: s
         sheet_name, coordinate = update.get("sheet"), update.get("cell")
         if sheet_name not in workbook.sheetnames or not isinstance(coordinate, str):
             raise HTTPException(status_code=422, detail="ИИ указал неизвестный лист или неверный адрес ячейки.")
-        if len(coordinate) > 20 or not coordinate.replace("$", "").isalnum():
+        if len(coordinate) > 20 or not re.fullmatch(r"\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]*", coordinate):
             raise HTTPException(status_code=422, detail="ИИ указал недопустимый адрес ячейки.")
-        workbook[sheet_name][coordinate] = update.get("value")
+        value = update.get("value")
+        if value is not None and not isinstance(value, (str, int, float, bool)):
+            raise HTTPException(status_code=422, detail="Значение ячейки должно быть обычным текстом или числом.")
+        workbook[sheet_name][coordinate] = value
     workbook.save(output_path)
 
 
