@@ -14,7 +14,7 @@ WORKDIR /app
 
 # Build OnnxStream for CPU. MAX_SPEED is disabled to keep build-time RAM lower.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential cmake git ca-certificates \
+    build-essential cmake git ca-certificates libarchive-tools \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
