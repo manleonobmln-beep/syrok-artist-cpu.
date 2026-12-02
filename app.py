@@ -652,6 +652,8 @@ CHAT_AI_KEY = os.getenv("ARTIST_CHAT_API_KEY", "")
 CHAT_AI_MODEL = os.getenv("ARTIST_CHAT_MODEL", "")
 CHAT_MAX_TEXT_CHARS = 100_000
 CHAT_EDITED_DIR = os.path.join(CHAT_UPLOAD_DIR, "edited")
+CHAT_DOCX_EXTENSION = ".docx"
+CHAT_XLSX_EXTENSION = ".xlsx"
 CHAT_TEXT_EXTENSIONS = {
     ".txt", ".md", ".markdown", ".py", ".js", ".ts", ".jsx", ".tsx",
     ".html", ".htm", ".css", ".scss", ".json", ".jsonc", ".xml", ".yaml",
@@ -736,6 +738,102 @@ def _call_chat_model(prompt: str, filename: str, content: str) -> str:
 
 
 @app.post("/chat/message")
+
+
+def _call_chat_json_model(prompt: str, filename: str, content: str) -> dict:
+    raw = _call_chat_model(
+        prompt + (
+            "\\nВерни строго JSON-объект вида "
+            '{"updates":[{"sheet":"имя листа","cell":"A1","value":"новое значение"}]}. '
+            "Не меняй ячейки, которые не требуется менять."
+        ),
+        filename,
+        content,
+    )
+    try:
+        data = _json.loads(raw)
+    except ValueError:
+        raise HTTPException(status_code=502, detail="ИИ вернул некорректный JSON для таблицы.")
+    if not isinstance(data, dict) or not isinstance(data.get("updates"), list):
+        raise HTTPException(status_code=502, detail="ИИ вернул неверную структуру изменений таблицы.")
+    return data
+
+
+def _edit_docx_file(source_path: str, output_path: str, prompt: str, filename: str):
+    try:
+        from docx import Document
+    except ImportError:
+        raise HTTPException(status_code=503, detail="Поддержка DOCX не установлена на сервере.")
+    document = Document(source_path)
+    paragraphs = list(document.paragraphs)
+    for table in document.tables:
+        for row in table.rows:
+            for cell in row.cells:
+                paragraphs.extend(cell.paragraphs)
+    snapshot = "\\n".join(f"[{i}] {paragraph.text}" for i, paragraph in enumerate(paragraphs))
+    if len(snapshot) > CHAT_MAX_TEXT_CHARS:
+        raise HTTPException(status_code=413, detail=f"{filename}: документ слишком большой.")
+    edited = _call_chat_model(
+        prompt + (
+            "\\nВерни весь текст документа в том же формате строк [номер] текст. "
+            "Сохрани количество строк и номера: это нужно для сохранения структуры и форматирования."
+        ),
+        filename,
+        snapshot,
+    )
+    lines = edited.splitlines()
+    parsed = {}
+    for line in lines:
+        if line.startswith("[") and "] " in line:
+            key, value = line[1:].split("] ", 1)
+            if key.isdigit():
+                parsed[int(key)] = value
+    if len(parsed) != len(paragraphs) or set(parsed) != set(range(len(paragraphs))):
+        raise HTTPException(
+            status_code=422,
+            detail="Для DOCX пока поддерживается редактирование текста без добавления или удаления абзацев. ИИ изменил структуру — оригинал сохранён."
+        )
+    for index, paragraph in enumerate(paragraphs):
+        value = parsed[index]
+        if paragraph.runs:
+            paragraph.runs[0].text = value
+            for run in paragraph.runs[1:]:
+                run.text = ""
+        else:
+            paragraph.add_run(value)
+    document.save(output_path)
+
+
+def _edit_xlsx_file(source_path: str, output_path: str, prompt: str, filename: str):
+    try:
+        from openpyxl import load_workbook
+    except ImportError:
+        raise HTTPException(status_code=503, detail="Поддержка XLSX не установлена на сервере.")
+    workbook = load_workbook(source_path)
+    snapshot_parts = []
+    for sheet in workbook.worksheets:
+        snapshot_parts.append(f"ЛИСТ: {sheet.title}")
+        for row in sheet.iter_rows():
+            values = [f"{cell.coordinate}={cell.value}" for cell in row if cell.value is not None]
+            if values:
+                snapshot_parts.append(" | ".join(values))
+    snapshot = "\\n".join(snapshot_parts)
+    if len(snapshot) > CHAT_MAX_TEXT_CHARS:
+        raise HTTPException(status_code=413, detail=f"{filename}: таблица слишком большая для одного запроса.")
+    changes = _call_chat_json_model(prompt, filename, snapshot)
+    for update in changes["updates"]:
+        if not isinstance(update, dict):
+            raise HTTPException(status_code=502, detail="Некорректная запись изменения ячейки.")
+        sheet_name, coordinate = update.get("sheet"), update.get("cell")
+        if sheet_name not in workbook.sheetnames or not isinstance(coordinate, str):
+            raise HTTPException(status_code=422, detail="ИИ указал неизвестный лист или неверный адрес ячейки.")
+        if len(coordinate) > 20 or not coordinate.replace("$", "").isalnum():
+            raise HTTPException(status_code=422, detail="ИИ указал недопустимый адрес ячейки.")
+        workbook[sheet_name][coordinate] = update.get("value")
+    workbook.save(output_path)
+
+
+
 def edit_chat_files(body: ChatEditRequest, authorization: Optional[str] = Header(default=None)):
     """Edit supported text/code files and return downloadable result files."""
     check_auth(authorization)
@@ -752,25 +850,30 @@ def edit_chat_files(body: ChatEditRequest, authorization: Optional[str] = Header
         except (OSError, ValueError):
             filename = "file.txt"
         extension = os.path.splitext(filename)[1].lower()
-        if extension not in CHAT_TEXT_EXTENSIONS:
+        if extension not in CHAT_TEXT_EXTENSIONS and extension not in (CHAT_DOCX_EXTENSION, CHAT_XLSX_EXTENSION):
             raise HTTPException(
                 status_code=415,
-                detail=f"Формат {extension or '(без расширения)'} пока можно загрузить, но автоматическое редактирование для него ещё не подключено."
+                detail=f"Формат {extension or '(без расширения)'} можно загрузить, но редактор этого формата пока не подключён."
             )
-        try:
-            with open(source_path, "rb") as handle:
-                raw = handle.read(CHAT_MAX_TEXT_CHARS * 4 + 1)
-            content = raw.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            raise HTTPException(status_code=415, detail=f"{filename}: файл не распознан как UTF-8 текст.")
-        if len(content) > CHAT_MAX_TEXT_CHARS:
-            raise HTTPException(status_code=413, detail=f"{filename}: текст слишком большой для одного запроса.")
-        edited = _call_chat_model(body.prompt, filename, content)
         output_id = str(uuid.uuid4())
         output_name = os.path.basename(filename) or "edited.txt"
         output_path = os.path.join(CHAT_EDITED_DIR, output_id + extension)
-        with open(output_path, "w", encoding="utf-8", newline="") as handle:
-            handle.write(edited)
+        if extension == CHAT_DOCX_EXTENSION:
+            _edit_docx_file(source_path, output_path, body.prompt, filename)
+        elif extension == CHAT_XLSX_EXTENSION:
+            _edit_xlsx_file(source_path, output_path, body.prompt, filename)
+        else:
+            try:
+                with open(source_path, "rb") as handle:
+                    raw = handle.read(CHAT_MAX_TEXT_CHARS * 4 + 1)
+                content = raw.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                raise HTTPException(status_code=415, detail=f"{filename}: файл не распознан как UTF-8 текст.")
+            if len(content) > CHAT_MAX_TEXT_CHARS:
+                raise HTTPException(status_code=413, detail=f"{filename}: текст слишком большой для одного запроса.")
+            edited = _call_chat_model(body.prompt, filename, content)
+            with open(output_path, "w", encoding="utf-8", newline="") as handle:
+                handle.write(edited)
         results.append({
             "attachment_id": output_id,
             "filename": "edited_" + output_name,
