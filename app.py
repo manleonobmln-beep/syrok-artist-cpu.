@@ -479,6 +479,12 @@ async def upload_chat_file(file: UploadFile = File(...),
         "note": "Stored as an attachment; not executed or interpreted."
     }
 
+@app.get("/", response_class=HTMLResponse)
+def artist_home():
+    """Serve the mobile-friendly image generator UI."""
+    return FileResponse(os.path.join(os.path.dirname(__file__), "artist.html"))
+
+
 @app.get("/artist/status")
 def status():
     diagnostics = engine_diagnostics()
