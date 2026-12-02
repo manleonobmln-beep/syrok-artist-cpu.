@@ -794,4 +794,4 @@ def download_chat_edit(attachment_id: str, authorization: Optional[str] = Header
     if not matches:
         raise HTTPException(status_code=404, detail="Edited file not found.")
     path = os.path.join(CHAT_EDITED_DIR, matches[0])
-    return FileResponse(path, filename="edited_" + matches[0][len(safe_id) + 1:])
+    return FileResponse(path, filename="edited" + matches[0][len(safe_id):])
