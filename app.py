@@ -12,8 +12,8 @@ from datetime import datetime, timezone
 from typing import Literal, Optional
 
 from PIL import Image
-from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi import BackgroundTasks, FastAPI, File, Header, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field, field_validator
 
 from image_checks import ImageValidationError, images_differ, validate_image
@@ -35,6 +35,8 @@ MIN_IMAGE_SIDE = 256
 CPU_THREADS = max(1, int(os.getenv("ARTIST_CPU_THREADS", "2")))
 GENERATION_TIMEOUT_SECONDS = max(60, int(os.getenv("ARTIST_GENERATION_TIMEOUT_SECONDS", "7200")))
 MAX_STORED_JOBS = 20
+CHAT_UPLOAD_DIR = os.getenv("ARTIST_CHAT_UPLOAD_DIR", "/app/data/chat_uploads")
+CHAT_MAX_FILE_BYTES = 25 * 1024 * 1024
 JPEG_QUALITY = 92
 WEBP_QUALITY = 90
 
@@ -422,6 +424,52 @@ def generate_character_sequence(body: SequenceRequest, background_tasks: Backgro
         "note": "The same text profile and seed are reused; image-level identity is not guaranteed."
     }
 
+
+
+@app.get("/chat", response_class=HTMLResponse)
+def file_chat():
+    """Serve the experimental file-chat interface."""
+    return FileResponse(os.path.join(os.path.dirname(__file__), "chat.html"))
+
+
+@app.post("/chat/upload", status_code=201)
+async def upload_chat_file(file: UploadFile = File(...),
+                           authorization: Optional[str] = Header(default=None)):
+    """Store an arbitrary user-supplied attachment without executing or parsing it."""
+    check_auth(authorization)
+    original_name = os.path.basename((file.filename or "attachment").replace("\\", "/"))[:240]
+    if not original_name:
+        original_name = "attachment"
+    os.makedirs(CHAT_UPLOAD_DIR, exist_ok=True)
+    attachment_id = str(uuid.uuid4())
+    stored_path = os.path.join(CHAT_UPLOAD_DIR, attachment_id + ".upload")
+    size = 0
+    try:
+        with open(stored_path, "wb") as target:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > CHAT_MAX_FILE_BYTES:
+                    raise HTTPException(status_code=413, detail="File is larger than 25 MB.")
+                target.write(chunk)
+    except Exception:
+        try:
+            os.remove(stored_path)
+        except OSError:
+            pass
+        raise
+    finally:
+        await file.close()
+    return {
+        "attachment_id": attachment_id,
+        "filename": original_name,
+        "content_type": file.content_type or "application/octet-stream",
+        "size": size,
+        "status": "uploaded",
+        "note": "Stored as an attachment; not executed or interpreted."
+    }
 
 @app.get("/artist/status")
 def status():
