@@ -8,6 +8,8 @@ import logging
 import os
 import re
 import subprocess
+import stat
+import zipfile
 import tempfile
 import threading
 import time
@@ -657,6 +659,11 @@ CHAT_DOCX_EXTENSION = ".docx"
 CHAT_XLSX_EXTENSION = ".xlsx"
 CHAT_PPTX_EXTENSION = ".pptx"
 CHAT_PDF_EXTENSION = ".pdf"
+CHAT_ZIP_EXTENSION = ".zip"
+CHAT_APK_EXTENSION = ".apk"
+CHAT_ARCHIVE_MAX_ENTRIES = 1000
+CHAT_ARCHIVE_MAX_UNPACKED = 80 * 1024 * 1024
+CHAT_ARCHIVE_TEXT_EXTENSIONS = CHAT_TEXT_EXTENSIONS | {".smali", ".properties", ".gradle", ".pro", ".xml"}
 CHAT_TEXT_EXTENSIONS = {
     ".txt", ".md", ".markdown", ".py", ".js", ".ts", ".jsx", ".tsx",
     ".html", ".htm", ".css", ".scss", ".json", ".jsonc", ".xml", ".yaml",
@@ -976,6 +983,101 @@ def _edit_pdf_file(source_path: str, output_path: str, prompt: str, filename: st
 
 
 
+
+def _edit_zip_or_apk_file(source_path: str, output_path: str, prompt: str, filename: str, is_apk: bool = False):
+    """Edit UTF-8 text entries in ZIP/APK containers without executing archive contents."""
+    try:
+        with zipfile.ZipFile(source_path, "r") as archive:
+            infos = archive.infolist()
+            if len(infos) > CHAT_ARCHIVE_MAX_ENTRIES:
+                raise HTTPException(status_code=413, detail=f"{filename}: в архиве слишком много файлов.")
+            if sum(info.file_size for info in infos) > CHAT_ARCHIVE_MAX_UNPACKED:
+                raise HTTPException(status_code=413, detail=f"{filename}: распакованный размер архива превышает лимит 80 МБ.")
+            seen = set()
+            editable = {}
+            total_chars = 0
+            for info in infos:
+                name = info.filename.replace("\\\\", "/")
+                parts = name.split("/")
+                if name.startswith("/") or any(part in ("..", "") for part in parts if part != ""):
+                    raise HTTPException(status_code=415, detail=f"{filename}: обнаружен небезопасный путь внутри архива.")
+                if name in seen:
+                    raise HTTPException(status_code=415, detail=f"{filename}: обнаружены повторяющиеся имена файлов.")
+                seen.add(name)
+                mode = (info.external_attr >> 16) & 0o170000
+                if mode == stat.S_IFLNK:
+                    raise HTTPException(status_code=415, detail=f"{filename}: символические ссылки внутри архива не поддерживаются.")
+                if info.is_dir() or info.file_size > CHAT_MAX_TEXT_CHARS:
+                    continue
+                if is_apk and name.upper().startswith("META-INF/") and name.lower().endswith((".rsa", ".dsa", ".ec", ".sf", "manifest.mf")):
+                    continue
+                if os.path.splitext(name)[1].lower() not in CHAT_ARCHIVE_TEXT_EXTENSIONS:
+                    continue
+                try:
+                    raw = archive.read(info)
+                    content = raw.decode("utf-8-sig")
+                except (UnicodeDecodeError, RuntimeError, zipfile.BadZipFile):
+                    continue
+                total_chars += len(content)
+                if total_chars > CHAT_MAX_TEXT_CHARS:
+                    raise HTTPException(status_code=413, detail=f"{filename}: общий объём текстовых файлов архива превышает лимит.")
+                editable[name] = content
+            if not editable:
+                raise HTTPException(status_code=415, detail=f"{filename}: в архиве не найдено поддерживаемых UTF-8 текстовых файлов.")
+            snapshot = _json.dumps(
+                [{"path": name, "content": content} for name, content in editable.items()],
+                ensure_ascii=False,
+            )
+            response = _call_chat_model(
+                prompt + (
+                    "\\nИзмени только нужные файлы. Верни строго JSON вида "
+                    '{"updates":[{"path":"точный/существующий/путь","content":"полный новый текст"}]}. '
+                    "Не добавляй новые файлы, не меняй пути. Не включай исполняемые команды."
+                ),
+                filename,
+                snapshot,
+            )
+            try:
+                payload = _json.loads(response)
+            except ValueError:
+                raise HTTPException(status_code=502, detail="ИИ вернул некорректный JSON для архива.")
+            updates = payload.get("updates") if isinstance(payload, dict) else None
+            if not isinstance(updates, list) or not updates:
+                raise HTTPException(status_code=422, detail="ИИ не вернул список изменений архива.")
+            changed = {}
+            for item in updates:
+                if not isinstance(item, dict) or set(item) != {"path", "content"}:
+                    raise HTTPException(status_code=422, detail="ИИ вернул неверную структуру изменения архива.")
+                path, content = item["path"], item["content"]
+                if not isinstance(path, str) or path not in editable or not isinstance(content, str):
+                    raise HTTPException(status_code=422, detail="ИИ попытался изменить неизвестный файл архива.")
+                if len(content) > CHAT_MAX_TEXT_CHARS:
+                    raise HTTPException(status_code=413, detail="Изменённый файл внутри архива слишком большой.")
+                changed[path] = content
+            temp_entries = []
+            for info in infos:
+                if info.is_dir():
+                    temp_entries.append((info, b""))
+                    continue
+                name = info.filename.replace("\\\\", "/")
+                if name in changed:
+                    data = changed[name].encode("utf-8")
+                elif is_apk and name.upper().startswith("META-INF/") and name.lower().endswith((".rsa", ".dsa", ".ec", ".sf", "manifest.mf")):
+                    # Any edit invalidates APK signatures; stale signature files must not be kept.
+                    continue
+                else:
+                    data = archive.read(info)
+                temp_entries.append((info, data))
+        with zipfile.ZipFile(output_path, "w") as output:
+            for info, data in temp_entries:
+                output.writestr(info, data)
+    except HTTPException:
+        raise
+    except (zipfile.BadZipFile, OSError, RuntimeError, NotImplementedError) as exc:
+        logger.warning("Archive edit failed for %s: %s", filename, exc)
+        raise HTTPException(status_code=415, detail=f"{filename}: архив повреждён, зашифрован или использует неподдерживаемое сжатие.")
+
+
 def edit_chat_files(body: ChatEditRequest, authorization: Optional[str] = Header(default=None)):
     """Edit supported text/code files and return downloadable result files."""
     check_auth(authorization)
@@ -992,7 +1094,7 @@ def edit_chat_files(body: ChatEditRequest, authorization: Optional[str] = Header
         except (OSError, ValueError):
             filename = "file.txt"
         extension = os.path.splitext(filename)[1].lower()
-        if extension not in CHAT_TEXT_EXTENSIONS and extension not in (CHAT_DOCX_EXTENSION, CHAT_XLSX_EXTENSION, CHAT_PPTX_EXTENSION, CHAT_PDF_EXTENSION):
+        if extension not in CHAT_TEXT_EXTENSIONS and extension not in (CHAT_DOCX_EXTENSION, CHAT_XLSX_EXTENSION, CHAT_PPTX_EXTENSION, CHAT_PDF_EXTENSION, CHAT_ZIP_EXTENSION, CHAT_APK_EXTENSION):
             raise HTTPException(
                 status_code=415,
                 detail=f"Формат {extension or '(без расширения)'} можно загрузить, но редактор этого формата пока не подключён."
@@ -1008,6 +1110,10 @@ def edit_chat_files(body: ChatEditRequest, authorization: Optional[str] = Header
             _edit_pptx_file(source_path, output_path, body.prompt, filename)
         elif extension == CHAT_PDF_EXTENSION:
             _edit_pdf_file(source_path, output_path, body.prompt, filename)
+        elif extension == CHAT_ZIP_EXTENSION:
+            _edit_zip_or_apk_file(source_path, output_path, body.prompt, filename)
+        elif extension == CHAT_APK_EXTENSION:
+            _edit_zip_or_apk_file(source_path, output_path, body.prompt, filename, is_apk=True)
         else:
             try:
                 with open(source_path, "rb") as handle:
@@ -1026,6 +1132,7 @@ def edit_chat_files(body: ChatEditRequest, authorization: Optional[str] = Header
             "download_url": f"/chat/download/{output_id}",
             "size": os.path.getsize(output_path),
             "status": "edited",
+            "warning": ("APK-подпись удалена: после изменения файл нужно заново подписать своим ключом перед установкой." if extension == CHAT_APK_EXTENSION else None),
         })
     return {"results": results}
 
