@@ -44,6 +44,30 @@ class ChatInterfaceTests(unittest.TestCase):
             edited = Presentation(output)
             self.assertEqual(edited.slides[0].shapes[0].text, "New title")
 
+
+    def test_pdf_editor_rebuilds_extractable_text_pdf(self):
+        from reportlab.pdfgen import canvas
+
+        font_candidates = [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+        ]
+        if not any(os.path.isfile(path) for path in font_candidates):
+            self.skipTest("No Unicode font installed for PDF generation")
+        with tempfile.TemporaryDirectory() as folder:
+            source = os.path.join(folder, "source.pdf")
+            output = os.path.join(folder, "edited.pdf")
+            pdf = canvas.Canvas(source)
+            pdf.drawString(72, 720, "Old PDF text")
+            pdf.save()
+
+            with patch.object(app, "_call_chat_model", return_value="[PAGE 1]\\nNew PDF text"):
+                app._edit_pdf_file(source, output, "Change the text", "source.pdf")
+
+            from pypdf import PdfReader
+            self.assertIn("New PDF text", PdfReader(output).pages[0].extract_text())
+
     def test_upload_size_limit_is_explicit(self):
         self.assertEqual(app.CHAT_MAX_FILE_BYTES, 25 * 1024 * 1024)
         self.assertIn(".py", app.CHAT_TEXT_EXTENSIONS)
@@ -51,6 +75,7 @@ class ChatInterfaceTests(unittest.TestCase):
         self.assertEqual(app.CHAT_DOCX_EXTENSION, ".docx")
         self.assertEqual(app.CHAT_XLSX_EXTENSION, ".xlsx")
         self.assertEqual(app.CHAT_PPTX_EXTENSION, ".pptx")
+        self.assertEqual(app.CHAT_PDF_EXTENSION, ".pdf")
 
 
 if __name__ == "__main__":
