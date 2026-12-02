@@ -18,7 +18,9 @@ jobs:
         run: python -m compileall -q app.py character_memory.py image_checks.py
       - name: Install API dependencies
         run: python -m pip install -r requirements.txt
-      - name: Test character persistence and file chat
-        run: python -m unittest discover -s tests -p 'test_*.py' -v
+      - name: Test character persistence
+        run: python -m unittest discover -s tests -p 'test_character*.py' -v
+      - name: Test file chat
+        run: python -m unittest discover -s tests -p 'test_chat_interface.py' -v
       - name: Import API application
         run: python -c "import app; print('FastAPI import OK')"
