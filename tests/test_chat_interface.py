@@ -68,6 +68,42 @@ class ChatInterfaceTests(unittest.TestCase):
             from pypdf import PdfReader
             self.assertIn("New PDF text", PdfReader(output).pages[0].extract_text())
 
+
+    def test_zip_editor_changes_text_and_keeps_binary_entries(self):
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as folder:
+            source = os.path.join(folder, "source.zip")
+            output = os.path.join(folder, "edited.zip")
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr("docs/readme.txt", "Old text")
+                archive.writestr("assets/blob.bin", b"\\x00\\x01\\x02")
+            response = '{"updates":[{"path":"docs/readme.txt","content":"New text"}]}'
+            with patch.object(app, "_call_chat_model", return_value=response):
+                app._edit_zip_or_apk_file(source, output, "Change readme", "source.zip")
+            with zipfile.ZipFile(output) as archive:
+                self.assertEqual(archive.read("docs/readme.txt").decode(), "New text")
+                self.assertEqual(archive.read("assets/blob.bin"), b"\\x00\\x01\\x02")
+
+    def test_apk_editor_removes_invalidated_signature_files(self):
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as folder:
+            source = os.path.join(folder, "source.apk")
+            output = os.path.join(folder, "edited.apk")
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr("assets/settings.txt", "old")
+                archive.writestr("META-INF/CERT.SF", "signature")
+                archive.writestr("META-INF/CERT.RSA", b"signature")
+                archive.writestr("classes.dex", b"\\x00dex")
+            response = '{"updates":[{"path":"assets/settings.txt","content":"new"}]}'
+            with patch.object(app, "_call_chat_model", return_value=response):
+                app._edit_zip_or_apk_file(source, output, "Change setting", "source.apk", is_apk=True)
+            with zipfile.ZipFile(output) as archive:
+                self.assertEqual(archive.read("assets/settings.txt").decode(), "new")
+                self.assertIn("classes.dex", archive.namelist())
+                self.assertFalse(any(name.startswith("META-INF/") for name in archive.namelist()))
+
     def test_upload_size_limit_is_explicit(self):
         self.assertEqual(app.CHAT_MAX_FILE_BYTES, 25 * 1024 * 1024)
         self.assertIn(".py", app.CHAT_TEXT_EXTENSIONS)
@@ -76,6 +112,9 @@ class ChatInterfaceTests(unittest.TestCase):
         self.assertEqual(app.CHAT_XLSX_EXTENSION, ".xlsx")
         self.assertEqual(app.CHAT_PPTX_EXTENSION, ".pptx")
         self.assertEqual(app.CHAT_PDF_EXTENSION, ".pdf")
+        self.assertEqual(app.CHAT_ZIP_EXTENSION, ".zip")
+        self.assertEqual(app.CHAT_APK_EXTENSION, ".apk")
+        self.assertEqual(app.CHAT_RAR_EXTENSION, ".rar")
 
 
 if __name__ == "__main__":
