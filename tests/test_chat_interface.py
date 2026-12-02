@@ -104,6 +104,20 @@ class ChatInterfaceTests(unittest.TestCase):
                 self.assertIn("classes.dex", archive.namelist())
                 self.assertFalse(any(name.startswith("META-INF/") for name in archive.namelist()))
 
+
+    def test_zip_editor_rejects_path_traversal(self):
+        import zipfile
+        from fastapi import HTTPException
+
+        with tempfile.TemporaryDirectory() as folder:
+            source = os.path.join(folder, "unsafe.zip")
+            output = os.path.join(folder, "edited.zip")
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr("../outside.txt", "unsafe")
+            with self.assertRaises(HTTPException) as raised:
+                app._edit_zip_or_apk_file(source, output, "Edit", "unsafe.zip")
+            self.assertEqual(raised.exception.status_code, 415)
+
     def test_upload_size_limit_is_explicit(self):
         self.assertEqual(app.CHAT_MAX_FILE_BYTES, 25 * 1024 * 1024)
         self.assertIn(".py", app.CHAT_TEXT_EXTENSIONS)
