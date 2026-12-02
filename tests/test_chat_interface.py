@@ -23,6 +23,8 @@ class ChatInterfaceTests(unittest.TestCase):
         self.assertIn("ИИ-провайдер", page)
         self.assertIn("/chat/message", page)
         self.assertIn("attachment_ids", page)
+        self.assertIn("Убрать файл", page)
+        self.assertIn("selected.splice(i,1)", page)
 
 
     def test_pptx_editor_changes_text_and_keeps_presentation(self):
