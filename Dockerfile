@@ -35,5 +35,5 @@ RUN python -c "from huggingface_hub import snapshot_download; snapshot_download(
     && mkdir -p /app/models/vae_decoder_qu8 \
     && : > /app/models/vae_decoder_qu8/range_data.txt
 
-COPY app.py image_checks.py ./
+COPY app.py artist.html image_checks.py character_memory.py ./
 CMD ["sh", "-c", "uvicorn app:app --host 0.0.0.0 --port ${PORT:-8080}"]
